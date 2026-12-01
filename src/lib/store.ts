@@ -16,6 +16,7 @@ import {
   getGroomingRecords, addGrooming, updateGrooming, deleteGrooming,
   submitDailyTraining, getDailyTrainingToday, getDailyTrainings, getDailyTrainingById, validateSalesLogoutStatus
 } from "@/app/actions";
+import type { PaymentReceiptRecord } from "@/lib/payment-receipt";
 
 export type Role = "admin" | "hr" | "employee";
 export interface User {
@@ -145,12 +146,12 @@ export interface AdvancePayment {
 }
 
 interface DB {
-  employees: Employee[]; attendance: AttendanceRecord[]; tasks: Task[]; leaves: Leave[]; expenses: Expense[]; advancePayments: AdvancePayment[]; activities: Activity[]; holidays: Holiday[]; notifications: Notification[]; dailyReports: DailyReport[]; dailyTrainings?: DailyTrainingRecord[]; leads: Lead[]; dataScrapings: DataScrapingRecord[]; invoices: Invoice[]; grooming: GroomingRecord[];
+  employees: Employee[]; attendance: AttendanceRecord[]; tasks: Task[]; leaves: Leave[]; expenses: Expense[]; advancePayments: AdvancePayment[]; activities: Activity[]; holidays: Holiday[]; notifications: Notification[]; dailyReports: DailyReport[]; dailyTrainings?: DailyTrainingRecord[]; leads: Lead[]; dataScrapings: DataScrapingRecord[]; invoices: Invoice[]; grooming: GroomingRecord[]; paymentReceipts: PaymentReceiptRecord[];
   isLoading: boolean;
 }
 
 const AUTH_KEY = "ems_auth_v1";
-let currentDB: DB = { employees: [], attendance: [], tasks: [], leaves: [], expenses: [], advancePayments: [], activities: [], holidays: [], notifications: [], dailyReports: [], dailyTrainings: [], leads: [], dataScrapings: [], invoices: [], grooming: [], isLoading: true };
+let currentDB: DB = { employees: [], attendance: [], tasks: [], leaves: [], expenses: [], advancePayments: [], activities: [], holidays: [], notifications: [], dailyReports: [], dailyTrainings: [], leads: [], dataScrapings: [], invoices: [], grooming: [], paymentReceipts: [], isLoading: true };
 let globalSearch = "";
 const listeners = new Set<() => void>();
 
@@ -172,7 +173,16 @@ export async function refreshDB(force = false) {
   try {
     const user = getCurrentUser();
     const userId = user?.employeeId || user?.id;
-    const [emps, atts, ts, lvs, exps, advs, acts, hols, notifs, dReports, leadsData, dScrapings, invs, grms] = await Promise.all([
+    const paymentReceiptsPromise = user && (user.role === "admin" || user.role === "employee")
+      ? fetch("/api/payment-receipts", {
+          headers: { "x-user-id": userId || "", "x-user-role": user.role },
+        }).then(async (response) => {
+          const result = await response.json();
+          if (!response.ok || !result.success) throw new Error(result.error || "Unable to load payment receipts");
+          return result.data.receipts as PaymentReceiptRecord[];
+        })
+      : Promise.resolve([]);
+    const [emps, atts, ts, lvs, exps, advs, acts, hols, notifs, dReports, leadsData, dScrapings, invs, grms, paymentReceipts] = await Promise.all([
       getEmployees(),
       getAttendance(),
       getTasks(user?.role, userId),
@@ -186,7 +196,8 @@ export async function refreshDB(force = false) {
       getLeads(user?.role, userId),
       getDataScrapings(user?.role, userId),
       user?.role === "admin" ? getInvoices() : Promise.resolve([]),
-      getGroomingRecords()
+      getGroomingRecords(),
+      paymentReceiptsPromise
     ]);
     currentDB = {
       employees: emps || [],
@@ -203,6 +214,7 @@ export async function refreshDB(force = false) {
       dataScrapings: dScrapings || [],
       invoices: invs || [],
       grooming: grms || [],
+      paymentReceipts: paymentReceipts || [],
       isLoading: false
     };
 

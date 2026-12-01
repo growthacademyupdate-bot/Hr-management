@@ -14,6 +14,7 @@ import { Users, UserCheck, UserX, Clock, ListChecks, CheckCircle2, AlertTriangle
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, AreaChart, Area, Legend, PieChart, Pie, Cell } from "recharts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge, EmployeeActivityTable } from "@/components/dashboard/SharedDashboardComponents";
+import { formatReceiptAmount } from "@/lib/payment-receipt";
 
 export function AdminDashboard() {
   const user = useAuth();
@@ -52,6 +53,22 @@ export function AdminDashboard() {
   const totalTasks = db.tasks.length;
   
   const pendingExpenses = db.expenses.filter((e) => e.status === "pending").length;
+  const paymentSummary = db.paymentReceipts.reduce(
+    (summary, deal) => {
+      summary.dealAmountPaise += deal.dealAmountPaise;
+      summary.gstChargedPaise += deal.payments.reduce(
+        (sum, payment) => sum + payment.gstPaise,
+        0,
+      );
+      summary.totalReceivedPaise += deal.payments.reduce(
+        (sum, payment) => sum + payment.totalReceivedPaise,
+        0,
+      );
+      return summary;
+    },
+    { dealAmountPaise: 0, gstChargedPaise: 0, totalReceivedPaise: 0 },
+  );
+  const paymentBalancePaise = paymentSummary.dealAmountPaise - paymentSummary.totalReceivedPaise;
   
   const attendanceIssues = todayAtt.filter((a) => a.status === "Late" || a.status === "Incomplete" || a.status === "Short Day").length;
   
@@ -112,6 +129,38 @@ export function AdminDashboard() {
         <StatCard label="Attendance Issues" value={attendanceIssues} icon={AlertTriangle} tone="destructive" trend="Late/Incomplete" />
         <StatCard label="Pending Quotations" value={0} icon={FileText} tone="info" trend="No data" />
       </div>
+
+      <Card className="border-0 shadow-sm">
+        <CardHeader>
+          <CardTitle>Customer Payment Summary</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <div className="text-sm text-muted-foreground">Total deal value</div>
+            <div className="mt-1 font-semibold">
+              {formatReceiptAmount(paymentSummary.dealAmountPaise)}
+            </div>
+          </div>
+          <div>
+            <div className="text-sm text-muted-foreground">Total received</div>
+            <div className="mt-1 font-semibold">
+              {formatReceiptAmount(paymentSummary.totalReceivedPaise)}
+            </div>
+          </div>
+          <div>
+            <div className="text-sm text-muted-foreground">GST charged on advances</div>
+            <div className="mt-1 font-semibold">
+              {formatReceiptAmount(paymentSummary.gstChargedPaise)}
+            </div>
+          </div>
+          <div>
+            <div className="text-sm text-muted-foreground">Remaining balance</div>
+            <div className="mt-1 font-semibold">
+              {formatReceiptAmount(paymentBalancePaise)}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       <div className="grid lg:grid-cols-3 gap-6">
         {/* ATTENDANCE CHART */}
