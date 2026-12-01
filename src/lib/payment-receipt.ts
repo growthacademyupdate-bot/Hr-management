@@ -1,52 +1,175 @@
-export type ReceiptAmounts = {
-  receivedPaise: number;
+export const GST_RATES = [0, 5, 12, 18, 28] as const;
+
+export type PaymentInstallment = {
+  id: string;
+  receiptNumber: string;
+  receiptDate: string;
+  paymentMode: string;
+  referenceNumber: string;
+  amountPaise: number;
+  gstPaise: number;
   cgstPaise: number;
   sgstPaise: number;
   totalReceivedPaise: number;
+  paymentNote: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type PaymentReceiptRecord = {
+  id: string;
+  createdBy: string;
+  customerName: string;
+  contactPerson: string;
+  customerAddress: string;
+  customerMobile: string;
   dealAmountPaise: number;
+  gstPercent: number;
+  payments: PaymentInstallment[];
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type ReceiptSummary = {
+  dealAmountPaise: number;
+  amountReceivedPaise: number;
+  gstChargedPaise: number;
+  totalReceivedPaise: number;
   balancePaise: number;
 };
 
-const GST_RATES = new Set([0, 5, 12, 18, 28]);
-
-const toPaise = (value: string) => {
-  const match = value.trim().match(/^(\d+)(?:\.(\d*))?$/);
-  if (!match) return 0;
-
-  const wholeRupees = Number(match[1]);
-  if (!Number.isSafeInteger(wholeRupees)) return 0;
-
-  const fraction = match[2] ?? "";
-  let paise = wholeRupees * 100 + Number((fraction + "00").slice(0, 2));
-  if (fraction.length > 2 && fraction[2] >= "5") paise += 1;
-
-  return Number.isSafeInteger(paise) ? paise : 0;
-};
-
-export function calculateReceiptAmounts(
-  dealAmount: string,
-  amountReceived: string,
-  gstPercent: string,
-): ReceiptAmounts {
-  const rate = Number(gstPercent);
-  if (!GST_RATES.has(rate)) {
-    throw new Error(`Unsupported GST rate: ${gstPercent}`);
+export class PaymentReceiptError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PaymentReceiptError";
   }
+}
 
-  const receivedPaise = toPaise(amountReceived);
-  const dealAmountPaise = toPaise(dealAmount);
-  const componentTax =
-    Math.floor(receivedPaise / 200) * rate + Math.floor(((receivedPaise % 200) * rate + 100) / 200);
-  const cgstPaise = componentTax;
-  const sgstPaise = componentTax;
-  const totalReceivedPaise = receivedPaise + cgstPaise + sgstPaise;
+export function requiredReceiptText(value: unknown, label: string): string {
+  const text = String(value ?? "").trim();
+  if (!text) throw new PaymentReceiptError(`${label} is required`);
+  return text;
+}
 
+export function validateReceiptDate(value: unknown): string {
+  const date = requiredReceiptText(value, "Receipt date");
+  const parsedDate = new Date(`${date}T00:00:00Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    Number.isNaN(parsedDate.getTime()) ||
+    parsedDate.toISOString().slice(0, 10) !== date
+  ) {
+    throw new PaymentReceiptError("Receipt date must be a valid date in YYYY-MM-DD format");
+  }
+  return date;
+}
+
+export function parseRupeesToPaise(value: unknown, label: string): number {
+  const text = String(value ?? "").trim();
+  const match = text.match(/^(\d+)(?:\.(\d{0,2}))?$/);
+  if (!match)
+    throw new PaymentReceiptError(`${label} must be a valid amount with up to 2 decimal places`);
+
+  const rupees = Number(match[1]);
+  const paise = rupees * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(paise)) throw new PaymentReceiptError(`${label} is too large`);
+  return paise;
+}
+
+export function validateGstRate(value: unknown): number {
+  const rate = Number(value);
+  if (!GST_RATES.includes(rate as (typeof GST_RATES)[number])) {
+    throw new PaymentReceiptError("GST rate must be 0%, 5%, 12%, 18%, or 28%");
+  }
+  return rate;
+}
+
+export function buildPaymentInstallment(
+  body: Record<string, unknown>,
+  id: string,
+): PaymentInstallment {
   return {
-    receivedPaise,
-    cgstPaise,
-    sgstPaise,
-    totalReceivedPaise,
+    id,
+    receiptNumber: requiredReceiptText(body.receiptNumber, "Receipt number"),
+    receiptDate: validateReceiptDate(body.receiptDate),
+    paymentMode: requiredReceiptText(body.paymentMode, "Payment mode"),
+    referenceNumber: String(body.referenceNumber ?? "").trim(),
+    amountPaise: parseRupeesToPaise(body.amount, "Payment amount"),
+    gstPaise: 0,
+    cgstPaise: 0,
+    sgstPaise: 0,
+    totalReceivedPaise: 0,
+    paymentNote: String(body.paymentNote ?? "").trim(),
+  };
+}
+
+export function calculateInstallments(
+  dealAmountPaise: number,
+  gstPercent: number,
+  payments: PaymentInstallment[],
+): PaymentInstallment[] {
+  if (!Number.isSafeInteger(dealAmountPaise) || dealAmountPaise <= 0) {
+    throw new PaymentReceiptError("Total deal amount must be greater than zero");
+  }
+  validateGstRate(gstPercent);
+  const calculated = payments.map((payment, index) => {
+    const amountPaise = payment.amountPaise;
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+      throw new PaymentReceiptError("Every installment amount must be greater than zero");
+    }
+
+    const gstPaise =
+      index === 0
+        ? Math.floor(amountPaise / 100) * gstPercent +
+          Math.round(((amountPaise % 100) * gstPercent) / 100)
+        : 0;
+    const cgstPaise = Math.floor(gstPaise / 2);
+    const sgstPaise = gstPaise - cgstPaise;
+    const total = amountPaise + gstPaise;
+    if (!Number.isSafeInteger(gstPaise) || !Number.isSafeInteger(total)) {
+      throw new PaymentReceiptError("Payment amount is too large");
+    }
+
+    return {
+      ...payment,
+      gstPaise,
+      cgstPaise,
+      sgstPaise,
+      totalReceivedPaise: total,
+    };
+  });
+  return calculated;
+}
+
+export function assertPaymentsWithinDeal(
+  dealAmountPaise: number,
+  payments: PaymentInstallment[],
+): void {
+  if (summarizePayments(dealAmountPaise, payments).balancePaise < 0) {
+    throw new PaymentReceiptError("Total payments cannot exceed the total deal amount");
+  }
+}
+
+export function summarizePayments(
+  dealAmountPaise: number,
+  payments: PaymentInstallment[],
+): ReceiptSummary {
+  const totalReceivedPaise = payments.reduce((sum, payment) => sum + payment.totalReceivedPaise, 0);
+  const gstChargedPaise = payments.reduce((sum, payment) => sum + payment.gstPaise, 0);
+  return {
     dealAmountPaise,
+    amountReceivedPaise: payments.reduce((sum, payment) => sum + payment.amountPaise, 0),
+    gstChargedPaise,
+    totalReceivedPaise,
     balancePaise: dealAmountPaise - totalReceivedPaise,
   };
+}
+
+export function formatReceiptAmount(paise: number): string {
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(paise / 100);
 }
