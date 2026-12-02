@@ -23,6 +23,8 @@ export type PaymentReceiptRecord = {
   contactPerson: string;
   customerAddress: string;
   customerMobile: string;
+  baseAmountPaise?: number;
+  totalGstPaise?: number;
   dealAmountPaise: number;
   gstPercent: number;
   payments: PaymentInstallment[];
@@ -31,6 +33,8 @@ export type PaymentReceiptRecord = {
 };
 
 export type ReceiptSummary = {
+  baseAmountPaise: number;
+  totalGstPaise: number;
   dealAmountPaise: number;
   amountReceivedPaise: number;
   gstChargedPaise: number;
@@ -103,29 +107,78 @@ export function buildPaymentInstallment(
   };
 }
 
+export function calculateGstPaise(baseAmountPaise: number, gstPercent: number): number {
+  validateGstRate(gstPercent);
+  const gstPaise =
+    Math.floor(baseAmountPaise / 100) * gstPercent +
+    Math.round(((baseAmountPaise % 100) * gstPercent) / 100);
+  if (!Number.isSafeInteger(gstPaise)) {
+    throw new PaymentReceiptError("GST amount is too large");
+  }
+  return gstPaise;
+}
+
+export function resolveDealAmounts(
+  dealAmountPaise: number,
+  gstPercent: number,
+  baseAmountPaise?: number,
+  totalGstPaise?: number,
+): { baseAmountPaise: number; totalGstPaise: number; dealAmountPaise: number } {
+  validateGstRate(gstPercent);
+  if (
+    typeof baseAmountPaise === "number" &&
+    Number.isSafeInteger(baseAmountPaise) &&
+    baseAmountPaise > 0
+  ) {
+    const resolvedGst =
+      typeof totalGstPaise === "number" && Number.isSafeInteger(totalGstPaise) && totalGstPaise >= 0
+        ? totalGstPaise
+        : calculateGstPaise(baseAmountPaise, gstPercent);
+    const totalDeal = baseAmountPaise + resolvedGst;
+    if (!Number.isSafeInteger(totalDeal)) {
+      throw new PaymentReceiptError("Total deal amount is too large");
+    }
+    return {
+      baseAmountPaise,
+      totalGstPaise: resolvedGst,
+      dealAmountPaise: totalDeal,
+    };
+  }
+  const derivedBase = Math.round((dealAmountPaise * 100) / (100 + gstPercent));
+  const derivedGst = Math.max(0, dealAmountPaise - derivedBase);
+  return {
+    baseAmountPaise: derivedBase,
+    totalGstPaise: derivedGst,
+    dealAmountPaise,
+  };
+}
+
 export function calculateInstallments(
   dealAmountPaise: number,
   gstPercent: number,
   payments: PaymentInstallment[],
+  totalGstPaise?: number,
 ): PaymentInstallment[] {
   if (!Number.isSafeInteger(dealAmountPaise) || dealAmountPaise <= 0) {
     throw new PaymentReceiptError("Total deal amount must be greater than zero");
   }
   validateGstRate(gstPercent);
+  const dealGstPaise =
+    typeof totalGstPaise === "number" && Number.isSafeInteger(totalGstPaise) && totalGstPaise >= 0
+      ? totalGstPaise
+      : resolveDealAmounts(dealAmountPaise, gstPercent).totalGstPaise;
+
   const calculated = payments.map((payment, index) => {
     const amountPaise = payment.amountPaise;
     if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
       throw new PaymentReceiptError("Every installment amount must be greater than zero");
     }
 
-    const gstPaise =
-      index === 0
-        ? Math.floor(amountPaise / 100) * gstPercent +
-          Math.round(((amountPaise % 100) * gstPercent) / 100)
-        : 0;
+    // GST is calculated once on the complete deal amount and accounted for on the 1st installment only.
+    const gstPaise = index === 0 ? dealGstPaise : 0;
     const cgstPaise = Math.floor(gstPaise / 2);
     const sgstPaise = gstPaise - cgstPaise;
-    const total = amountPaise + gstPaise;
+    const total = amountPaise;
     if (!Number.isSafeInteger(gstPaise) || !Number.isSafeInteger(total)) {
       throw new PaymentReceiptError("Payment amount is too large");
     }
@@ -153,10 +206,14 @@ export function assertPaymentsWithinDeal(
 export function summarizePayments(
   dealAmountPaise: number,
   payments: PaymentInstallment[],
+  baseAmountPaise = 0,
+  totalGstPaise = 0,
 ): ReceiptSummary {
   const totalReceivedPaise = payments.reduce((sum, payment) => sum + payment.totalReceivedPaise, 0);
   const gstChargedPaise = payments.reduce((sum, payment) => sum + payment.gstPaise, 0);
   return {
+    baseAmountPaise,
+    totalGstPaise,
     dealAmountPaise,
     amountReceivedPaise: payments.reduce((sum, payment) => sum + payment.amountPaise, 0),
     gstChargedPaise,

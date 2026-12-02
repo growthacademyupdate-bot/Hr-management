@@ -5,9 +5,11 @@ import { useAuth } from "@/lib/store";
 import { amountInWords } from "@/lib/payroll";
 import {
   assertPaymentsWithinDeal,
+  calculateGstPaise,
   calculateInstallments,
   formatReceiptAmount,
   parseRupeesToPaise,
+  resolveDealAmounts,
   summarizePayments,
   validateGstRate,
   type PaymentInstallment,
@@ -60,6 +62,7 @@ type ReceiptForm = {
   contactPerson: string;
   customerAddress: string;
   customerMobile: string;
+  baseAmount: string;
   dealAmount: string;
   amount: string;
   gstPercent: string;
@@ -67,6 +70,8 @@ type ReceiptForm = {
 };
 
 type ReceiptAmounts = {
+  baseAmountPaise: number;
+  totalGstPaise: number;
   dealAmountPaise: number;
   advanceAmountPaise: number;
   amountReceivedPaise: number;
@@ -115,6 +120,7 @@ export default function PaymentReceiptsPage() {
     contactPerson: "",
     customerAddress: "",
     customerMobile: "",
+    baseAmount: "",
     dealAmount: "",
     amount: "",
     gstPercent: "18",
@@ -126,14 +132,28 @@ export default function PaymentReceiptsPage() {
     selectedDeal?.payments.find((payment) => payment.id === editingPaymentId) ?? null;
 
   const amounts = useMemo<ReceiptAmounts>(() => {
+    let baseAmountPaise = 0;
+    let totalGstPaise = 0;
     let dealAmountPaise = 0;
     let gstPercent = 0;
     let payments: PaymentInstallment[] = [];
     try {
-      dealAmountPaise = selectedDeal
-        ? selectedDeal.dealAmountPaise
-        : parseRupeesToPaise(form.dealAmount, "Total deal amount");
       gstPercent = selectedDeal ? selectedDeal.gstPercent : validateGstRate(form.gstPercent);
+      if (selectedDeal) {
+        const deal = resolveDealAmounts(
+          selectedDeal.dealAmountPaise,
+          selectedDeal.gstPercent,
+          selectedDeal.baseAmountPaise,
+          selectedDeal.totalGstPaise,
+        );
+        baseAmountPaise = deal.baseAmountPaise;
+        totalGstPaise = deal.totalGstPaise;
+        dealAmountPaise = deal.dealAmountPaise;
+      } else {
+        baseAmountPaise = parseRupeesToPaise(form.baseAmount, "Base amount");
+        totalGstPaise = calculateGstPaise(baseAmountPaise, gstPercent);
+        dealAmountPaise = baseAmountPaise + totalGstPaise;
+      }
       payments = selectedDeal ? [...selectedDeal.payments] : [];
 
       if (form.amount.trim()) {
@@ -160,8 +180,13 @@ export default function PaymentReceiptsPage() {
         }
       }
 
-      payments = calculateInstallments(dealAmountPaise, gstPercent, payments);
-      const summary = summarizePayments(dealAmountPaise, payments);
+      payments = calculateInstallments(dealAmountPaise, gstPercent, payments, totalGstPaise);
+      const summary = summarizePayments(
+        dealAmountPaise,
+        payments,
+        baseAmountPaise,
+        totalGstPaise,
+      );
       const currentPayment =
         payments.find((payment) => payment.id === (editingPayment?.id ?? "draft")) ??
         payments[payments.length - 1];
@@ -174,7 +199,12 @@ export default function PaymentReceiptsPage() {
         installmentNumber: currentPayment ? payments.indexOf(currentPayment) + 1 : payments.length,
       };
     } catch {
-      const summary = summarizePayments(dealAmountPaise, payments);
+      const summary = summarizePayments(
+        dealAmountPaise,
+        payments,
+        baseAmountPaise,
+        totalGstPaise,
+      );
       return {
         ...summary,
         advanceAmountPaise: payments[0]?.amountPaise ?? 0,
@@ -185,6 +215,15 @@ export default function PaymentReceiptsPage() {
       };
     }
   }, [editingPayment, form, selectedDeal]);
+
+  const remainingBeforeDraftPaise = useMemo(() => {
+    if (!selectedDeal) return amounts.dealAmountPaise;
+    const otherPayments = editingPayment
+      ? selectedDeal.payments.filter((payment) => payment.id !== editingPayment.id)
+      : selectedDeal.payments;
+    const received = otherPayments.reduce((sum, payment) => sum + payment.totalReceivedPaise, 0);
+    return Math.max(0, selectedDeal.dealAmountPaise - received);
+  }, [amounts.dealAmountPaise, editingPayment, selectedDeal]);
 
   const documentPayment = form.amount.trim()
     ? null
@@ -287,6 +326,7 @@ export default function PaymentReceiptsPage() {
       contactPerson: "",
       customerAddress: "",
       customerMobile: "",
+      baseAmount: "",
       dealAmount: "",
       amount: "",
       gstPercent: "18",
@@ -299,13 +339,20 @@ export default function PaymentReceiptsPage() {
     setSelectedDealId(dealId);
     setEditingPaymentId("");
     if (!deal) return;
+    const resolved = resolveDealAmounts(
+      deal.dealAmountPaise,
+      deal.gstPercent,
+      deal.baseAmountPaise,
+      deal.totalGstPaise,
+    );
     setForm((current) => ({
       ...current,
       customerName: deal.customerName,
       contactPerson: deal.contactPerson,
       customerAddress: deal.customerAddress,
       customerMobile: deal.customerMobile,
-      dealAmount: paiseToRupees(deal.dealAmountPaise),
+      baseAmount: paiseToRupees(resolved.baseAmountPaise),
+      dealAmount: paiseToRupees(resolved.dealAmountPaise),
       amount: "",
       gstPercent: String(deal.gstPercent),
       receiptNumber: "",
@@ -335,10 +382,23 @@ export default function PaymentReceiptsPage() {
     setIsSaving(true);
     try {
       const amountPaise = parseRupeesToPaise(form.amount, "Payment amount");
-      const dealAmountPaise = selectedDeal
-        ? selectedDeal.dealAmountPaise
-        : parseRupeesToPaise(form.dealAmount, "Total deal amount");
       const gstPercent = selectedDeal ? selectedDeal.gstPercent : validateGstRate(form.gstPercent);
+      const deal = selectedDeal
+        ? resolveDealAmounts(
+          selectedDeal.dealAmountPaise,
+          selectedDeal.gstPercent,
+          selectedDeal.baseAmountPaise,
+          selectedDeal.totalGstPaise,
+        )
+        : (() => {
+          const baseAmountPaise = parseRupeesToPaise(form.baseAmount, "Base amount");
+          const totalGstPaise = calculateGstPaise(baseAmountPaise, gstPercent);
+          return {
+            baseAmountPaise,
+            totalGstPaise,
+            dealAmountPaise: baseAmountPaise + totalGstPaise,
+          };
+        })();
       let candidatePayments = selectedDeal ? [...selectedDeal.payments] : [];
       const candidate: PaymentInstallment = {
         id: editingPaymentId || "draft",
@@ -361,11 +421,12 @@ export default function PaymentReceiptsPage() {
         candidatePayments = [...candidatePayments, candidate];
       }
       const calculatedPayments = calculateInstallments(
-        dealAmountPaise,
+        deal.dealAmountPaise,
         gstPercent,
         candidatePayments,
+        deal.totalGstPaise,
       );
-      assertPaymentsWithinDeal(dealAmountPaise, calculatedPayments);
+      assertPaymentsWithinDeal(deal.dealAmountPaise, calculatedPayments);
 
       const requestBody = {
         ...candidate,
@@ -388,14 +449,15 @@ export default function PaymentReceiptsPage() {
           selectedDeal
             ? requestBody
             : {
-                ...requestBody,
-                customerName: form.customerName,
-                contactPerson: form.contactPerson,
-                customerAddress: form.customerAddress,
-                customerMobile: form.customerMobile,
-                dealAmount: form.dealAmount,
-                gstPercent: form.gstPercent,
-              },
+              ...requestBody,
+              customerName: form.customerName,
+              contactPerson: form.contactPerson,
+              customerAddress: form.customerAddress,
+              customerMobile: form.customerMobile,
+              baseAmount: form.baseAmount,
+              dealAmount: paiseToRupees(deal.dealAmountPaise),
+              gstPercent: form.gstPercent,
+            },
         ),
       });
       const result = await response.json();
@@ -404,6 +466,12 @@ export default function PaymentReceiptsPage() {
       }
 
       const saved = result.data as PaymentReceiptRecord;
+      const savedDeal = resolveDealAmounts(
+        saved.dealAmountPaise,
+        saved.gstPercent,
+        saved.baseAmountPaise,
+        saved.totalGstPaise,
+      );
       setReceipts((current) => [saved, ...current.filter((receipt) => receipt.id !== saved.id)]);
       setSelectedDealId(saved.id);
       setEditingPaymentId("");
@@ -413,7 +481,8 @@ export default function PaymentReceiptsPage() {
         contactPerson: saved.contactPerson,
         customerAddress: saved.customerAddress,
         customerMobile: saved.customerMobile,
-        dealAmount: paiseToRupees(saved.dealAmountPaise),
+        baseAmount: paiseToRupees(savedDeal.baseAmountPaise),
+        dealAmount: paiseToRupees(savedDeal.dealAmountPaise),
         gstPercent: String(saved.gstPercent),
         amount: "",
         receiptNumber: "",
@@ -479,7 +548,7 @@ export default function PaymentReceiptsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Payment Receipts"
-        description="Record customer advances and installments. GST is charged once on the advance only."
+        description="Record customer advances and installments. GST is calculated once on the complete deal amount."
       />
 
       <Card className="max-w-3xl">
@@ -619,42 +688,17 @@ export default function PaymentReceiptsPage() {
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="deal-amount">Total deal amount (including GST) *</Label>
+              <Label htmlFor="base-amount">Base amount (before GST) *</Label>
               <Input
-                id="deal-amount"
+                id="base-amount"
                 type="number"
                 min="0.01"
                 step="0.01"
                 required
                 readOnly={Boolean(selectedDeal)}
-                value={form.dealAmount}
-                onChange={(event) => updateForm("dealAmount", event.target.value)}
+                value={form.baseAmount}
+                onChange={(event) => updateForm("baseAmount", event.target.value)}
               />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="payment-amount">
-                {editingPayment && selectedDeal?.payments[0]?.id === editingPayment.id
-                  ? "Advance Amount *"
-                  : selectedDeal
-                    ? "Installment Amount *"
-                    : "Advance Amount *"}
-              </Label>
-              <Input
-                id="payment-amount"
-                type="number"
-                min="0.01"
-                step="0.01"
-                required
-                value={form.amount}
-                onChange={(event) => updateForm("amount", event.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                {selectedDeal && !editingPayment
-                  ? "GST was charged on the first advance; no GST is added to this installment."
-                  : amounts.installmentNumber <= 1
-                    ? `GST at ${form.gstPercent}% applies to this advance only.`
-                    : "GST was charged on the first advance; no GST is added to this installment."}
-              </p>
             </div>
             <div className="space-y-2">
               <Label>GST rate *</Label>
@@ -675,6 +719,57 @@ export default function PaymentReceiptsPage() {
                 </SelectContent>
               </Select>
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="deal-amount">Total deal amount (including GST)</Label>
+              <Input
+                id="deal-amount"
+                readOnly
+                className="bg-muted/40 font-semibold"
+                value={amounts.dealAmountPaise > 0 ? paiseToRupees(amounts.dealAmountPaise) : ""}
+                placeholder="Calculated automatically"
+              />
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="payment-amount">
+                  {editingPayment && selectedDeal?.payments[0]?.id === editingPayment.id
+                    ? "Advance Amount *"
+                    : selectedDeal
+                      ? "Installment Amount *"
+                      : "Advance Amount *"}
+                </Label>
+                {selectedDeal && !editingPayment && remainingBeforeDraftPaise > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => updateForm("amount", paiseToRupees(remainingBeforeDraftPaise))}
+                    className="text-xs font-medium text-[#042ca0] hover:underline"
+                  >
+                    Fill remaining ({currency(remainingBeforeDraftPaise)})
+                  </button>
+                )}
+              </div>
+              <Input
+                id="payment-amount"
+                type="number"
+                min="0.01"
+                max={
+                  remainingBeforeDraftPaise > 0
+                    ? paiseToRupees(remainingBeforeDraftPaise)
+                    : undefined
+                }
+                step="0.01"
+                required
+                value={form.amount}
+                onChange={(event) => updateForm("amount", event.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                {selectedDeal && !editingPayment
+                  ? "GST was already charged on the 1st installment; GST on this payment is ₹0.00."
+                  : amounts.installmentNumber <= 1
+                    ? `GST at ${form.gstPercent}% (${currency(amounts.totalGstPaise)}) is calculated once on the full deal.`
+                    : "GST was already charged on the 1st installment; GST on this payment is ₹0.00."}
+              </p>
+            </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="payment-note">Payment note</Label>
               <Textarea
@@ -686,64 +781,90 @@ export default function PaymentReceiptsPage() {
             <div className="sm:col-span-2 rounded-lg border bg-muted/30 p-4">
               <h3 className="mb-3 font-semibold">Payment summary</h3>
               <div className="grid gap-2 text-sm sm:grid-cols-2">
-                <div className="flex justify-between gap-3">
-                  <span className="text-muted-foreground">Total deal amount (including GST)</span>
-                  <span className="font-medium">{currency(amounts.dealAmountPaise)}</span>
+                <div className="flex justify-between gap-3 rounded bg-[#eef3ff] px-2 py-1 sm:col-span-2">
+                  <span className="font-semibold text-[#042ca0]">
+                    Total Deal Amount (Including GST)
+                  </span>
+                  <span className="font-bold text-[#042ca0]">
+                    {currency(amounts.dealAmountPaise)}
+                  </span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span className="text-muted-foreground">Advance amount</span>
+                  <span className="text-muted-foreground">Base Amount</span>
+                  <span className="font-medium">{currency(amounts.baseAmountPaise)}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">GST Rate</span>
+                  <span className="font-medium">{Number(documentForm.gstPercent)}%</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Total GST Amount</span>
+                  <span className="font-medium">{currency(amounts.totalGstPaise)}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Advance Amount</span>
                   <span className="font-medium">{currency(amounts.advanceAmountPaise)}</span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span className="text-muted-foreground">GST charged (once on advance)</span>
+                  <span className="text-muted-foreground">GST Charged on This Payment</span>
+                  <span className="font-medium">{currency(amounts.paymentGstPaise)}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Total GST Charged on Advance</span>
                   <span className="font-medium">{currency(amounts.gstChargedPaise)}</span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span className="text-muted-foreground">Total amount received</span>
+                  <span className="text-muted-foreground">This Payment Received</span>
+                  <span className="font-semibold">{currency(amounts.paymentTotalPaise)}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">
+                    Total Amount Received (Including GST)
+                  </span>
                   <span className="font-medium">{currency(amounts.totalReceivedPaise)}</span>
                 </div>
-                <div className="flex justify-between gap-3 sm:col-span-2">
-                  <span className="text-muted-foreground">Remaining balance</span>
-                  <span className="font-bold">{currency(amounts.balancePaise)}</span>
+                  <div className="flex justify-between gap-3 border-t pt-2 sm:col-span-2">
+                    <span className="font-semibold text-[#042ca0]">Balance Amount</span>
+                    <span className="font-bold text-[#042ca0]">{currency(amounts.balancePaise)}</span>
+                  </div>
                 </div>
               </div>
-            </div>
-            {amounts.balancePaise < 0 && (
-              <p className="text-sm font-medium text-destructive sm:col-span-2" role="alert">
-                Total received including GST exceeds the total deal amount.
-              </p>
-            )}
-            <div className="sm:col-span-2">
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" onClick={() => setIsPreviewOpen(true)}>
-                  <Eye className="mr-2 h-4 w-4" />
-                  Preview receipt
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={downloadReceipt}
-                  disabled={isDownloading || amounts.balancePaise < 0}
-                >
-                  <Download className="mr-2 h-4 w-4" />
-                  {isDownloading ? "Preparing receipt..." : "Download receipt PDF"}
-                </Button>
-                <Button
-                  type="submit"
-                  className="bg-[#042ca0] text-white hover:bg-[#03217a]"
-                  disabled={isSaving || amounts.balancePaise < 0}
-                >
-                  <Receipt className="mr-2 h-4 w-4" />
-                  {isSaving
-                    ? "Saving payment..."
-                    : editingPaymentId
-                      ? "Update installment"
-                      : selectedDeal
-                        ? "Save installment"
-                        : "Save deal and advance"}
-                </Button>
+              {amounts.balancePaise < 0 && (
+                <p className="text-sm font-medium text-destructive sm:col-span-2" role="alert">
+                  Total received including GST exceeds the total deal amount.
+                </p>
+              )}
+              <div className="sm:col-span-2">
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" onClick={() => setIsPreviewOpen(true)}>
+                    <Eye className="mr-2 h-4 w-4" />
+                    Preview receipt
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={downloadReceipt}
+                    disabled={isDownloading || amounts.balancePaise < 0}
+                  >
+                    <Download className="mr-2 h-4 w-4" />
+                    {isDownloading ? "Preparing receipt..." : "Download receipt PDF"}
+                  </Button>
+                  <Button
+                    type="submit"
+                    className="bg-[#042ca0] text-white hover:bg-[#03217a]"
+                    disabled={isSaving || amounts.balancePaise < 0}
+                  >
+                    <Receipt className="mr-2 h-4 w-4" />
+                    {isSaving
+                      ? "Saving payment..."
+                      : editingPaymentId
+                        ? "Update installment"
+                        : selectedDeal
+                          ? "Save installment"
+                          : "Save deal and advance"}
+                  </Button>
+                </div>
               </div>
-            </div>
           </CardContent>
         </Card>
       </form>
@@ -765,9 +886,9 @@ export default function PaymentReceiptsPage() {
                     {payment.receiptNumber}
                   </div>
                   <div className="text-muted-foreground">
-                    {formatReceiptDate(payment.receiptDate)} · Principal{" "}
-                    {currency(payment.amountPaise)} · GST {currency(payment.gstPaise)} · Received{" "}
-                    {currency(payment.totalReceivedPaise)}
+                    {formatReceiptDate(payment.receiptDate)} · Received{" "}
+                    {currency(payment.totalReceivedPaise)} · GST Charged{" "}
+                    {currency(payment.gstPaise)}
                   </div>
                 </div>
                 <Button type="button" variant="outline" onClick={() => editPayment(payment)}>
@@ -831,8 +952,8 @@ function ReceiptRow({
 }) {
   return (
     <tr className={emphasis ? "bg-[#eaf0ff] font-bold" : "bg-[#fffdfa]"}>
-      <td className="px-3 py-3">{label}</td>
-      <td className="px-3 py-3 text-right">{value}</td>
+      <td className="px-3 py-2.5">{label}</td>
+      <td className="px-3 py-2.5 text-right">{value}</td>
     </tr>
   );
 }
@@ -925,37 +1046,33 @@ const ReceiptDocument = forwardRef<HTMLDivElement, { form: ReceiptForm; amounts:
           </thead>
           <tbody>
             <ReceiptRow
-              label="Total Deal Amount (including GST)"
+              label="Total Deal Amount (Including GST)"
               value={currency(amounts.dealAmountPaise)}
               emphasis
             />
+            <ReceiptRow label="Base Amount" value={currency(amounts.baseAmountPaise)} />
+            <ReceiptRow label="GST Rate" value={`${Number(form.gstPercent)}%`} />
+            <ReceiptRow label="Total GST Amount" value={currency(amounts.totalGstPaise)} />
+            <ReceiptRow label="Advance Amount" value={currency(amounts.advanceAmountPaise)} />
             <ReceiptRow
-              label={
-                amounts.installmentNumber <= 1
-                  ? "Advance Amount"
-                  : `Installment ${amounts.installmentNumber} Amount`
-              }
-              value={currency(amounts.paymentAmountPaise)}
-            />
-            <ReceiptRow
-              label={`GST charged on this payment @ ${Number(form.gstPercent)}%`}
+              label="GST Charged on This Payment"
               value={currency(amounts.paymentGstPaise)}
             />
             <ReceiptRow
-              label="Total GST charged on advance"
+              label="Total GST Charged on Advance"
               value={currency(amounts.gstChargedPaise)}
             />
             <tr className="bg-[#042ca0] font-bold text-white">
-              <td className="px-3 py-3">This Payment Received</td>
-              <td className="px-3 py-3 text-right">{currency(amounts.paymentTotalPaise)}</td>
+              <td className="px-3 py-2.5">This Payment Received</td>
+              <td className="px-3 py-2.5 text-right">{currency(amounts.paymentTotalPaise)}</td>
             </tr>
             <ReceiptRow
-              label="Total Amount Received (including GST)"
+              label="Total Amount Received (Including GST)"
               value={currency(amounts.totalReceivedPaise)}
             />
             <tr className="bg-[#042ca0] font-bold text-white">
-              <td className="px-3 py-3">Balance Amount</td>
-              <td className="px-3 py-3 text-right">{currency(amounts.balancePaise)}</td>
+              <td className="px-3 py-2.5">Balance Amount</td>
+              <td className="px-3 py-2.5 text-right">{currency(amounts.balancePaise)}</td>
             </tr>
           </tbody>
         </table>

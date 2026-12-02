@@ -5,10 +5,12 @@ import { getPayrollActor } from "@/lib/payroll-auth";
 import {
   assertPaymentsWithinDeal,
   buildPaymentInstallment,
+  calculateGstPaise,
   calculateInstallments,
   parseRupeesToPaise,
   PaymentReceiptError,
   requiredReceiptText,
+  resolveDealAmounts,
   summarizePayments,
   validateGstRate,
   type PaymentInstallment,
@@ -22,8 +24,8 @@ function errorResponse(error: unknown) {
     : /E11000/.test(message) || (error instanceof Error && error.name === "VersionError")
       ? 409
       : error instanceof PaymentReceiptError ||
-          error instanceof SyntaxError ||
-          (error instanceof Error && error.name === "ValidationError")
+        error instanceof SyntaxError ||
+        (error instanceof Error && error.name === "ValidationError")
         ? 400
         : 500;
   return NextResponse.json({ success: false, error: message }, { status });
@@ -38,14 +40,37 @@ export async function GET(request: NextRequest) {
     }
     const query = actor.role === "employee" ? { createdBy: actor.id } : {};
     const receipts = await PaymentReceipt.find(query).sort({ updatedAt: -1 }).lean();
-    const summary = receipts.reduce(
+    const normalizedReceipts = receipts.map((receipt) => {
+      const deal = resolveDealAmounts(
+        receipt.dealAmountPaise,
+        receipt.gstPercent,
+        receipt.baseAmountPaise,
+        receipt.totalGstPaise,
+      );
+      const payments = calculateInstallments(
+        deal.dealAmountPaise,
+        receipt.gstPercent,
+        receipt.payments as PaymentInstallment[],
+        deal.totalGstPaise,
+      );
+      return {
+        ...receipt,
+        baseAmountPaise: deal.baseAmountPaise,
+        totalGstPaise: deal.totalGstPaise,
+        dealAmountPaise: deal.dealAmountPaise,
+        payments,
+      };
+    });
+    const summary = normalizedReceipts.reduce(
       (totals, receipt) => {
-        const payments = calculateInstallments(
+        const dealSummary = summarizePayments(
           receipt.dealAmountPaise,
-          receipt.gstPercent,
-          receipt.payments as PaymentInstallment[],
+          receipt.payments,
+          receipt.baseAmountPaise,
+          receipt.totalGstPaise,
         );
-        const dealSummary = summarizePayments(receipt.dealAmountPaise, payments);
+        totals.baseAmountPaise += dealSummary.baseAmountPaise;
+        totals.totalGstPaise += dealSummary.totalGstPaise;
         totals.dealAmountPaise += dealSummary.dealAmountPaise;
         totals.amountReceivedPaise += dealSummary.amountReceivedPaise;
         totals.gstChargedPaise += dealSummary.gstChargedPaise;
@@ -54,6 +79,8 @@ export async function GET(request: NextRequest) {
         return totals;
       },
       {
+        baseAmountPaise: 0,
+        totalGstPaise: 0,
         dealAmountPaise: 0,
         amountReceivedPaise: 0,
         gstChargedPaise: 0,
@@ -61,7 +88,7 @@ export async function GET(request: NextRequest) {
         balancePaise: 0,
       },
     );
-    return NextResponse.json({ success: true, data: { receipts, summary } });
+    return NextResponse.json({ success: true, data: { receipts: normalizedReceipts, summary } });
   } catch (error) {
     return errorResponse(error);
   }
@@ -76,12 +103,29 @@ export async function POST(request: NextRequest) {
     }
 
     const body = (await request.json()) as Record<string, unknown>;
-    const dealAmountPaise = parseRupeesToPaise(body.dealAmount, "Total deal amount");
-    if (dealAmountPaise <= 0)
-      throw new PaymentReceiptError("Total deal amount must be greater than zero");
     const gstPercent = validateGstRate(body.gstPercent);
+    let baseAmountPaise: number;
+    let totalGstPaise: number;
+    let dealAmountPaise: number;
+
+    if (body.baseAmount !== undefined && String(body.baseAmount).trim() !== "") {
+      baseAmountPaise = parseRupeesToPaise(body.baseAmount, "Base amount");
+      if (baseAmountPaise <= 0)
+        throw new PaymentReceiptError("Base amount must be greater than zero");
+      totalGstPaise = calculateGstPaise(baseAmountPaise, gstPercent);
+      dealAmountPaise = baseAmountPaise + totalGstPaise;
+    } else {
+      const rawDealAmount = parseRupeesToPaise(body.dealAmount, "Total deal amount");
+      if (rawDealAmount <= 0)
+        throw new PaymentReceiptError("Total deal amount must be greater than zero");
+      const resolved = resolveDealAmounts(rawDealAmount, gstPercent);
+      baseAmountPaise = resolved.baseAmountPaise;
+      totalGstPaise = resolved.totalGstPaise;
+      dealAmountPaise = resolved.dealAmountPaise;
+    }
+
     const payment = buildPaymentInstallment(body, randomUUID());
-    const payments = calculateInstallments(dealAmountPaise, gstPercent, [payment]);
+    const payments = calculateInstallments(dealAmountPaise, gstPercent, [payment], totalGstPaise);
     assertPaymentsWithinDeal(dealAmountPaise, payments);
 
     const receipt = new PaymentReceipt({
@@ -91,6 +135,8 @@ export async function POST(request: NextRequest) {
       contactPerson: requiredReceiptText(body.contactPerson, "Contact person"),
       customerAddress: requiredReceiptText(body.customerAddress, "Customer address"),
       customerMobile: requiredReceiptText(body.customerMobile, "Mobile number"),
+      baseAmountPaise,
+      totalGstPaise,
       dealAmountPaise,
       gstPercent,
       payments,
