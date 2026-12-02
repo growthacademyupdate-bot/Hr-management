@@ -25,6 +25,8 @@ const PaymentReceiptSchema = new mongoose.Schema(
     contactPerson: { type: String, required: true },
     customerAddress: { type: String, required: true },
     customerMobile: { type: String, required: true },
+    baseAmountPaise: { type: Number, min: 1 },
+    totalGstPaise: { type: Number, min: 0 },
     dealAmountPaise: { type: Number, required: true, min: 1 },
     gstPercent: { type: Number, required: true, enum: [0, 5, 12, 18, 28] },
     payments: { type: [InstallmentSchema], default: [] },

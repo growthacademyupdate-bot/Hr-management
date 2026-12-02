@@ -7,6 +7,7 @@ import {
   buildPaymentInstallment,
   calculateInstallments,
   PaymentReceiptError,
+  resolveDealAmounts,
   type PaymentInstallment,
 } from "@/lib/payment-receipt";
 import { PaymentReceipt } from "@/models/PaymentReceipt";
@@ -18,8 +19,8 @@ function errorResponse(error: unknown) {
     : error instanceof Error && error.name === "VersionError"
       ? 409
       : error instanceof PaymentReceiptError ||
-          error instanceof SyntaxError ||
-          (error instanceof Error && error.name === "ValidationError")
+        error instanceof SyntaxError ||
+        (error instanceof Error && error.name === "ValidationError")
         ? 400
         : 500;
   return NextResponse.json({ success: false, error: message }, { status });
@@ -45,11 +46,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const existingPayments = (
       receipt.get("payments") as Array<{ toObject(): PaymentInstallment }>
     ).map((entry) => entry.toObject());
-    const payments = calculateInstallments(receipt.dealAmountPaise, receipt.gstPercent, [
-      ...existingPayments,
-      payment,
-    ]);
-    assertPaymentsWithinDeal(receipt.dealAmountPaise, payments);
+    const deal = resolveDealAmounts(
+      receipt.dealAmountPaise,
+      receipt.gstPercent,
+      receipt.baseAmountPaise,
+      receipt.totalGstPaise,
+    );
+    const payments = calculateInstallments(
+      deal.dealAmountPaise,
+      receipt.gstPercent,
+      [...existingPayments, payment],
+      deal.totalGstPaise,
+    );
+    assertPaymentsWithinDeal(deal.dealAmountPaise, payments);
+    receipt.baseAmountPaise = deal.baseAmountPaise;
+    receipt.totalGstPaise = deal.totalGstPaise;
     receipt.payments = payments as typeof receipt.payments;
     await receipt.save();
     return NextResponse.json({ success: true, data: receipt });
