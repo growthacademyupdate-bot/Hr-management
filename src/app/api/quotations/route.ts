@@ -98,7 +98,8 @@ export async function POST(req: NextRequest) {
 
     items.forEach((item: any) => {
       const itemSub = Number(item.unitPrice) * Number(item.quantity);
-      subtotal += itemSub;
+      const setupCharges = Number(item.adSetupCharges) || 0;
+      subtotal += itemSub + setupCharges;
       if (item.includeGst) {
         sgstAmount += (itemSub * Number(item.sgstPercent)) / 100;
         cgstAmount += (itemSub * Number(item.cgstPercent)) / 100;
@@ -212,7 +213,11 @@ export async function POST(req: NextRequest) {
         });
       }
       
+      const isItemMetaAds = (item.description || '').toLowerCase().includes('meta');
+      const setupCharges = Number(item.adSetupCharges) || 0;
+
       let amountsHeight = 10 + 20; 
+      if (setupCharges > 0) amountsHeight += 20;
       if (item.includeGst) amountsHeight += 20;
       amountsHeight += 15;
       
@@ -235,9 +240,14 @@ export async function POST(req: NextRequest) {
       const drawAmountsFn = (docObj: any, startY: number) => {
           docObj.fontSize(9).fillColor('black');
           const sub = Number(item.unitPrice) * Number(item.quantity);
-          docObj.font('Helvetica').text('Base Amount:', 360, startY).text(`Rs. ${sub.toFixed(2)}`, 460, startY);
+          const baseLabel = isItemMetaAds ? 'Monthly Budget:' : 'Base Amount:';
+          docObj.font('Helvetica').text(baseLabel, 360, startY).text(`Rs. ${sub.toFixed(2)}`, 460, startY);
           
           let nextAmountY = startY + 20;
+          if (setupCharges > 0) {
+            docObj.font('Helvetica').text('Ad Setup Charges:', 360, nextAmountY).text(`Rs. ${setupCharges.toFixed(2)}`, 460, nextAmountY);
+            nextAmountY += 20;
+          }
           if (item.includeGst) {
             const sgstP = Number(item.sgstPercent) || 0;
             const cgstP = Number(item.cgstPercent) || 0;
@@ -246,7 +256,7 @@ export async function POST(req: NextRequest) {
             docObj.text(`GST @ ${totalGstPercent}%:`, 360, nextAmountY).text(`Rs. ${gstAmount.toFixed(2)}`, 460, nextAmountY);
             nextAmountY += 20;
           }
-          const itemTotal = sub + (item.includeGst ? (sub * (Number(item.sgstPercent) + Number(item.cgstPercent))) / 100 : 0);
+          const itemTotal = sub + setupCharges + (item.includeGst ? (sub * (Number(item.sgstPercent) + Number(item.cgstPercent))) / 100 : 0);
           docObj.font('Helvetica-Bold').text('Total Amount:', 360, nextAmountY).text(`Rs. ${itemTotal.toFixed(2)}`, 460, nextAmountY);
       };
 

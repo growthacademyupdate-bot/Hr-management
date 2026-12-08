@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useAuth, logout, ROLE_MENUS, useGlobalSearch, api, useDB } from "@/lib/store";
 import {
   LayoutDashboard, Users, CalendarCheck, ListTodo, CalendarOff, BarChart3, Settings, Activity, User as UserIcon,
-  Bell, LogOut, Menu, Search, Sun, CalendarDays, Receipt, WalletCards, X, ClipboardList, FileText, AlertTriangle, GraduationCap, Megaphone
+  Bell, LogOut, Menu, Search, Sun, CalendarDays, Receipt, ReceiptText, WalletCards, X, ClipboardList, FileText, AlertTriangle, GraduationCap, Megaphone
 } from "lucide-react";
 import { useEffect, useState, useMemo } from "react";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ import { validateSalesLogoutStatus } from "@/app/actions";
 import { toast } from "sonner";
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  LayoutDashboard, Users, CalendarCheck, ListTodo, CalendarOff, BarChart3, Settings, Activity, User: UserIcon, CalendarDays, Bell, Receipt, ClipboardList, FileText, GraduationCap, Megaphone
+  LayoutDashboard, Users, CalendarCheck, ListTodo, CalendarOff, BarChart3, Settings, Activity, User: UserIcon, CalendarDays, Bell, Receipt, ReceiptText, ClipboardList, FileText, GraduationCap, Megaphone
 };
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
@@ -57,7 +57,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         const response = await fetch('/api/maintenance');
         const data = await response.json();
         setMaintenanceMode(data.maintenanceMode);
-        
+
         // If maintenance mode is active and user is not admin, redirect to maintenance page
         if (data.maintenanceMode && user?.role !== 'admin' && pathname !== '/maintenance') {
           router.push('/maintenance');
@@ -68,7 +68,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         setCheckingMaintenance(false);
       }
     }
-    
+
     if (user) {
       checkMaintenance();
     } else {
@@ -80,7 +80,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     const q = globalSearch.trim().toLowerCase();
     if (!q) return null;
 
-    const employees = (db.employees || []).filter(e => 
+    const employees = (db.employees || []).filter(e =>
       e.name?.toLowerCase().includes(q) ||
       e.email?.toLowerCase().includes(q) ||
       e.department?.toLowerCase().includes(q) ||
@@ -88,7 +88,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       e.id?.toLowerCase().includes(q)
     ).slice(0, 3);
 
-    const tasks = (db.tasks || []).filter(t => 
+    const tasks = (db.tasks || []).filter(t =>
       t.title?.toLowerCase().includes(q) ||
       t.description?.toLowerCase().includes(q) ||
       t.status?.toLowerCase().includes(q) ||
@@ -197,14 +197,14 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   if (user.role === "employee" && isSalesEmployee) {
     // Remove default Daily Report, add Sales specific routes + Daily Training
     menu = menu.filter(m => m.label !== "Daily Task Report");
-    menu.splice(1, 0, 
+    menu.splice(1, 0,
       { label: "Daily Training", to: "/daily-training", icon: "GraduationCap" },
       { label: "Sales Report", to: "/sales-reports", icon: "ClipboardList" },
       { label: "Leads", to: "/leads", icon: "Users" },
       { label: "Positive Customers", to: "/positive-customers", icon: "User" }
     );
   } else if (user.role === "admin") {
-    menu.splice(2, 0, 
+    menu.splice(2, 0,
       { label: "Sales Reports", to: "/sales-reports", icon: "ClipboardList" },
       { label: "Leads", to: "/leads", icon: "Users" },
       { label: "Positive Customers", to: "/positive-customers", icon: "User" }
@@ -243,9 +243,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 key={m.to}
                 href={m.to}
                 onClick={() => setMobileOpen(false)}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                  active ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm" : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                }`}
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${active ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm" : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                  }`}
               >
                 <Icon className="h-4 w-4" />
                 {m.label}
@@ -263,12 +262,12 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               <div className="text-sm font-medium truncate">{user.name}</div>
               <div className="text-xs text-sidebar-foreground/60 truncate">{user.email}</div>
             </div>
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              onClick={handleSecureLogout} 
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleSecureLogout}
               disabled={loggingOut}
-              title="Log out" 
+              title="Log out"
               className="text-sidebar-foreground/60 hover:text-destructive hover:bg-destructive/10 shrink-0"
             >
               <LogOut className="h-4 w-4" />
@@ -321,9 +320,9 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           {/* 2. Search Bar Second */}
           <div className="relative hidden md:block flex-1 max-w-md">
             <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground z-10" />
-            <Input 
-              placeholder="Search employees, tasks, attendance..." 
-              className="pl-9 pr-9 bg-muted/40 border-0" 
+            <Input
+              placeholder="Search employees, tasks, attendance..."
+              className="pl-9 pr-9 bg-muted/40 border-0"
               value={globalSearch}
               onChange={(e) => api.setGlobalSearch(e.target.value)}
               onFocus={() => setSearchFocused(true)}
@@ -331,8 +330,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               onKeyDown={handleSearchKeyDown}
             />
             {globalSearch && (
-              <button 
-                onClick={() => api.setGlobalSearch("")} 
+              <button
+                onClick={() => api.setGlobalSearch("")}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground z-10"
                 title="Clear search"
               >
@@ -357,7 +356,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                           <button onClick={() => router.push("/employees")} className="text-primary hover:underline text-[10px]">View All</button>
                         </div>
                         {searchResults.employees.map(e => (
-                          <div 
+                          <div
                             key={e.id}
                             onClick={() => { router.push("/employees"); setSearchFocused(false); }}
                             className="px-3 py-2 text-sm hover:bg-muted/60 rounded-lg cursor-pointer flex justify-between items-center"
@@ -377,7 +376,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                           <button onClick={() => router.push("/tasks")} className="text-primary hover:underline text-[10px]">View All</button>
                         </div>
                         {searchResults.tasks.map(t => (
-                          <div 
+                          <div
                             key={t.id}
                             onClick={() => { router.push("/tasks"); setSearchFocused(false); }}
                             className="px-3 py-2 text-sm hover:bg-muted/60 rounded-lg cursor-pointer flex justify-between items-center"
@@ -399,7 +398,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         {searchResults.attendance.map(a => {
                           const emp = db.employees?.find(e => e.id === a.employeeId);
                           return (
-                            <div 
+                            <div
                               key={a.id}
                               onClick={() => { router.push("/attendance"); setSearchFocused(false); }}
                               className="px-3 py-2 text-sm hover:bg-muted/60 rounded-lg cursor-pointer flex justify-between items-center"
@@ -422,7 +421,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         {searchResults.leaves.map(l => {
                           const emp = db.employees?.find(e => e.id === l.employeeId);
                           return (
-                            <div 
+                            <div
                               key={l.id}
                               onClick={() => { router.push("/leaves"); setSearchFocused(false); }}
                               className="px-3 py-2 text-sm hover:bg-muted/60 rounded-lg cursor-pointer flex justify-between items-center"
@@ -443,7 +442,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                           <button onClick={() => router.push("/expenses")} className="text-primary hover:underline text-[10px]">View All</button>
                         </div>
                         {searchResults.expenses.map(ex => (
-                          <div 
+                          <div
                             key={ex.id}
                             onClick={() => { router.push("/expenses"); setSearchFocused(false); }}
                             className="px-3 py-2 text-sm hover:bg-muted/60 rounded-lg cursor-pointer flex justify-between items-center"
@@ -463,7 +462,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                           <button onClick={() => router.push("/holidays")} className="text-primary hover:underline text-[10px]">View All</button>
                         </div>
                         {searchResults.holidays.map(h => (
-                          <div 
+                          <div
                             key={h.id}
                             onClick={() => { router.push("/holidays"); setSearchFocused(false); }}
                             className="px-3 py-2 text-sm hover:bg-muted/60 rounded-lg cursor-pointer flex justify-between items-center"
@@ -519,8 +518,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                         Mark all read
                       </button>
                     )}
-                    <Link 
-                      href="/notifications" 
+                    <Link
+                      href="/notifications"
                       className="text-xs text-primary hover:underline font-medium"
                     >
                       View All
@@ -533,15 +532,14 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                     <div className="py-8 text-center text-sm text-muted-foreground">No notifications</div>
                   ) : (
                     notifications.map((n) => (
-                      <DropdownMenuItem 
-                        key={n.id} 
+                      <DropdownMenuItem
+                        key={n.id}
                         onClick={() => {
                           api.markNotificationAsRead(n.id);
                           if (n.actionUrl) router.push(n.actionUrl);
                         }}
-                        className={`py-3 px-3 cursor-pointer hover:bg-muted/80 transition-colors rounded-md my-0.5 ${
-                          !n.isRead ? "bg-muted/40 font-medium" : ""
-                        }`}
+                        className={`py-3 px-3 cursor-pointer hover:bg-muted/80 transition-colors rounded-md my-0.5 ${!n.isRead ? "bg-muted/40 font-medium" : ""
+                          }`}
                       >
                         <div className="space-y-1 relative w-full pr-4">
                           {!n.isRead && (
@@ -560,8 +558,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
                 {notifications.length > 0 && (
                   <div className="p-2 border-t border-border bg-muted/20 text-center">
-                    <Link 
-                      href="/notifications" 
+                    <Link
+                      href="/notifications"
                       className="text-xs text-primary hover:underline font-medium block py-0.5"
                     >
                       View all notifications ({notifications.length})
@@ -587,8 +585,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 <strong>Maintenance Mode Active:</strong> System is offline for Employees & HR. Only Admins can log in.
               </span>
             </div>
-            <Link 
-              href="/settings" 
+            <Link
+              href="/settings"
               className="text-xs font-semibold px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-950 dark:text-amber-100 rounded-md border border-amber-500/40 transition-colors whitespace-nowrap ml-auto"
             >
               Manage in Settings

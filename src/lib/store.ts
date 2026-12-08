@@ -645,6 +645,7 @@ export const ROLE_MENUS: Record<Role, { label: string; to: string; icon: string 
     { label: "Settings", to: "/settings", icon: "Settings" },
     { label: "Profile", to: "/profile", icon: "User" },
     { label: "Quotations", to: "/quotations", icon: "FileText" },
+    { label: "Tax Invoice", to: "/tax-invoice", icon: "ReceiptText" },
     { label: "Invoices", to: "/invoices", icon: "ReceiptText" },
     { label: "Data Scraping Report", to: "/data-scraping-report", icon: "Activity" },
   ],
@@ -663,6 +664,7 @@ export const ROLE_MENUS: Record<Role, { label: string; to: string; icon: string 
     { label: "Notifications", to: "/notifications", icon: "Bell" },
     { label: "Profile", to: "/profile", icon: "User" },
     { label: "Quotations", to: "/quotations", icon: "FileText" },
+    { label: "Tax Invoice", to: "/tax-invoice", icon: "ReceiptText" },
     { label: "Data Scraping Report", to: "/data-scraping-report", icon: "Activity" },
   ],
   employee: [

@@ -8,6 +8,7 @@ export interface IQuotationItem {
   cgstPercent: number;
   includeGst: boolean;
   serviceDetails: string;
+  adSetupCharges?: number;
 }
 
 export interface IAdditionalService {
@@ -49,6 +50,7 @@ const QuotationItemSchema = new Schema<IQuotationItem>({
   cgstPercent: { type: Number, default: 0 },
   includeGst: { type: Boolean, default: true },
   serviceDetails: { type: String, default: '' },
+  adSetupCharges: { type: Number, default: 0 },
 });
 
 const AdditionalServiceSchema = new Schema<IAdditionalService>({
