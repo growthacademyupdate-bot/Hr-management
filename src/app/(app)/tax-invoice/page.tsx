@@ -28,6 +28,7 @@ import {
   TaxInvoiceDocument,
   computeTaxInvoice,
   formatInvoiceNumber,
+  type TaxAmountMode,
   type TaxInvoiceFormState,
   type TaxInvoiceItemInput,
 } from "@/components/tax-invoice/TaxInvoiceDocument";
@@ -56,6 +57,7 @@ function createInitialForm(): TaxInvoiceFormState {
     invoiceNumber: "",
     invoiceDate: new Date().toISOString().slice(0, 10),
     placeOfSupply: "Pune",
+    amountMode: "inclusive",
     includeGst: true,
     igstPercent: "0",
     items: [createEmptyItem(true)],
@@ -405,7 +407,9 @@ export default function TaxInvoiceGeneratorPage() {
           <div>
             <CardTitle className="text-lg">Invoice Items &amp; GST</CardTitle>
             <CardDescription>
-              Add line items with HSN/SAC, taxable amount, CGST %, SGST %, and optional IGST %.
+              {form.amountMode === "inclusive"
+                ? "Enter the full GST-inclusive amount (e.g. ₹30000); amount without GST and GST cut are calculated automatically."
+                : "Enter the base amount without GST; CGST, SGST, and IGST are added on top."}
             </CardDescription>
           </div>
           <Button
@@ -419,15 +423,42 @@ export default function TaxInvoiceGeneratorPage() {
         </CardHeader>
         <CardContent className="space-y-4 pt-6">
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-muted/20 px-4 py-3">
-            <div className="flex items-center gap-2.5">
-              <Checkbox
-                id="include-gst"
-                checked={form.includeGst}
-                onCheckedChange={(checked) => toggleIncludeGst(Boolean(checked))}
-              />
-              <Label htmlFor="include-gst" className="cursor-pointer font-medium">
-                Include GST (CGST + SGST)
-              </Label>
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-2.5">
+                <Checkbox
+                  id="include-gst"
+                  checked={form.includeGst}
+                  onCheckedChange={(checked) => toggleIncludeGst(Boolean(checked))}
+                />
+                <Label htmlFor="include-gst" className="cursor-pointer font-medium">
+                  Include GST (CGST + SGST)
+                </Label>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-md border bg-background p-1">
+                {(
+                  [
+                    { value: "inclusive", label: "Amount With GST (Inclusive)" },
+                    { value: "exclusive", label: "Amount W/O GST (Exclusive)" },
+                  ] as const satisfies readonly { value: TaxAmountMode; label: string }[]
+                ).map((option) => {
+                  const active = form.amountMode === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      onClick={() => updateField("amountMode", option.value)}
+                      className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? "bg-[#0450b4] text-white shadow-sm"
+                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <Label htmlFor="tax-igst" className="whitespace-nowrap text-sm">
@@ -451,12 +482,16 @@ export default function TaxInvoiceGeneratorPage() {
               <TableHeader>
                 <TableRow className="bg-[#0450b4] hover:bg-[#0450b4]">
                   <TableHead className="w-12 text-center text-white">Sr</TableHead>
-                  <TableHead className="min-w-[200px] text-white">Description</TableHead>
-                  <TableHead className="min-w-[120px] text-white">HSN/SAC</TableHead>
-                  <TableHead className="min-w-[120px] text-white">Amount (₹)</TableHead>
+                  <TableHead className="min-w-[170px] text-white">Description</TableHead>
+                  <TableHead className="min-w-[100px] text-white">HSN/SAC</TableHead>
+                  <TableHead className="min-w-[130px] text-white">
+                    {form.amountMode === "inclusive" ? "Entered (With GST ₹)" : "Entered (W/O GST ₹)"}
+                  </TableHead>
                   <TableHead className="w-24 text-white">CGST %</TableHead>
                   <TableHead className="w-24 text-white">SGST %</TableHead>
-                  <TableHead className="w-28 text-right text-white">Total (₹)</TableHead>
+                  <TableHead className="w-28 text-right text-white">W/O GST (₹)</TableHead>
+                  <TableHead className="w-28 text-right text-white">GST Cut (₹)</TableHead>
+                  <TableHead className="w-28 text-right text-white">With GST (₹)</TableHead>
                   <TableHead className="w-20 text-center text-white">Action</TableHead>
                 </TableRow>
               </TableHeader>
@@ -485,35 +520,56 @@ export default function TaxInvoiceGeneratorPage() {
                           type="number"
                           min="0"
                           step="0.01"
-                          placeholder="0.00"
+                          placeholder={form.amountMode === "inclusive" ? "30000" : "0.00"}
                           value={item.amount}
                           onChange={(e) => updateItem(idx, "amount", e.target.value)}
                         />
                       </TableCell>
                       <TableCell>
-                        <Input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          disabled={!form.includeGst}
-                          placeholder="0"
-                          value={form.includeGst ? item.cgstPercent : "0"}
-                          onChange={(e) => updateItem(idx, "cgstPercent", e.target.value)}
-                        />
+                        <div className="space-y-1">
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            disabled={!form.includeGst}
+                            placeholder="0"
+                            value={form.includeGst ? item.cgstPercent : "0"}
+                            onChange={(e) => updateItem(idx, "cgstPercent", e.target.value)}
+                          />
+                          <div className="text-right text-[11px] text-muted-foreground tabular-nums">
+                            ₹{formatInvoiceNumber(rowComputed?.cgstAmount ?? 0)}
+                          </div>
+                        </div>
                       </TableCell>
                       <TableCell>
-                        <Input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          disabled={!form.includeGst}
-                          placeholder="0"
-                          value={form.includeGst ? item.sgstPercent : "0"}
-                          onChange={(e) => updateItem(idx, "sgstPercent", e.target.value)}
-                        />
+                        <div className="space-y-1">
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            disabled={!form.includeGst}
+                            placeholder="0"
+                            value={form.includeGst ? item.sgstPercent : "0"}
+                            onChange={(e) => updateItem(idx, "sgstPercent", e.target.value)}
+                          />
+                          <div className="text-right text-[11px] text-muted-foreground tabular-nums">
+                            ₹{formatInvoiceNumber(rowComputed?.sgstAmount ?? 0)}
+                          </div>
+                        </div>
                       </TableCell>
-                      <TableCell className="text-right font-semibold tabular-nums">
-                        ₹{formatInvoiceNumber(rowComputed?.total ?? 0)}
+                      <TableCell className="text-right font-medium tabular-nums">
+                        ₹{formatInvoiceNumber(rowComputed?.withoutGstAmount ?? 0)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold text-amber-700 tabular-nums">
+                        <div>₹{formatInvoiceNumber(rowComputed?.gstCutAmount ?? 0)}</div>
+                        {(rowComputed?.totalGstPercent ?? 0) > 0 && (
+                          <div className="text-[11px] font-normal text-muted-foreground">
+                            {formatInvoiceNumber(rowComputed.totalGstPercent)}%
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right font-bold text-[#0450b4] tabular-nums">
+                        ₹{formatInvoiceNumber(rowComputed?.withGstAmount ?? 0)}
                       </TableCell>
                       <TableCell className="text-center">
                         <Button
@@ -548,7 +604,9 @@ export default function TaxInvoiceGeneratorPage() {
         <CardContent className="space-y-6 pt-6">
           <div className="grid gap-3 rounded-lg border bg-muted/20 p-4 sm:grid-cols-2 lg:grid-cols-4">
             <div>
-              <div className="text-xs font-medium text-muted-foreground">Sub Total</div>
+              <div className="text-xs font-medium text-muted-foreground">
+                Amount Without GST (Sub Total)
+              </div>
               <div className="mt-1 text-lg font-bold tabular-nums">
                 ₹{formatInvoiceNumber(computed.subTotal)}
               </div>
@@ -558,18 +616,32 @@ export default function TaxInvoiceGeneratorPage() {
               <div className="mt-1 text-lg font-bold tabular-nums">
                 ₹{formatInvoiceNumber(computed.totalCgstSgst)}
               </div>
-            </div>
-            <div>
-              <div className="text-xs font-medium text-muted-foreground">
-                IGST{" "}
-                {computed.igstPercent > 0 ? `(${formatInvoiceNumber(computed.igstPercent)}%)` : ""}
-              </div>
-              <div className="mt-1 text-lg font-bold tabular-nums">
-                ₹{formatInvoiceNumber(computed.totalIgst)}
+              <div className="text-[11px] text-muted-foreground tabular-nums">
+                CGST ₹{formatInvoiceNumber(computed.totalCgst)} + SGST ₹
+                {formatInvoiceNumber(computed.totalSgst)}
               </div>
             </div>
-            <div>
-              <div className="text-xs font-medium text-[#0450b4]">Invoice Total</div>
+            <div className="rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2">
+              <div className="text-xs font-medium text-amber-800">
+                {computed.amountMode === "inclusive"
+                  ? "Total GST Cut from Original"
+                  : "Total GST Added"}
+                {computed.effectiveGstPercent > 0
+                  ? ` (${formatInvoiceNumber(computed.effectiveGstPercent)}%)`
+                  : ""}
+              </div>
+              <div className="mt-1 text-lg font-bold text-amber-700 tabular-nums">
+                ₹{formatInvoiceNumber(computed.totalGstCut)}
+              </div>
+              {computed.totalIgst > 0 && (
+                <div className="text-[11px] text-amber-700/90 tabular-nums">
+                  Includes IGST ({formatInvoiceNumber(computed.igstPercent)}%): ₹
+                  {formatInvoiceNumber(computed.totalIgst)}
+                </div>
+              )}
+            </div>
+            <div className="rounded-md border border-[#0450b4]/20 bg-[#f3f7fd] px-3 py-2">
+              <div className="text-xs font-medium text-[#0450b4]">Invoice Total (With GST)</div>
               <div className="mt-1 text-lg font-extrabold text-[#0450b4] tabular-nums">
                 ₹{formatInvoiceNumber(computed.invoiceTotal)}
               </div>
@@ -582,7 +654,7 @@ export default function TaxInvoiceGeneratorPage() {
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="tax-total-deal">Total Deal Amount (₹)</Label>
+                <Label htmlFor="tax-total-deal">Total Deal Amount (With GST ₹)</Label>
                 {!dealSynced && (
                   <button
                     type="button"
@@ -610,10 +682,16 @@ export default function TaxInvoiceGeneratorPage() {
                   updateField("totalDealAmount", e.target.value);
                 }}
               />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+                <span>W/O GST: ₹{formatInvoiceNumber(computed.dealBreakdown.withoutGst)}</span>
+                <span className="font-medium text-amber-700">
+                  GST Cut: ₹{formatInvoiceNumber(computed.dealBreakdown.gstCut)}
+                </span>
+              </div>
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="tax-advance-amount">Advance Amount (₹)</Label>
+              <Label htmlFor="tax-advance-amount">Advance Amount (With GST ₹)</Label>
               <Input
                 id="tax-advance-amount"
                 type="number"
@@ -623,17 +701,92 @@ export default function TaxInvoiceGeneratorPage() {
                 value={form.advanceAmount}
                 onChange={(e) => updateField("advanceAmount", e.target.value)}
               />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+                <span>W/O GST: ₹{formatInvoiceNumber(computed.advanceBreakdown.withoutGst)}</span>
+                <span className="font-medium text-amber-700">
+                  GST Cut: ₹{formatInvoiceNumber(computed.advanceBreakdown.gstCut)}
+                </span>
+              </div>
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="tax-balance-amount">Balance Amount (₹)</Label>
+              <Label htmlFor="tax-balance-amount">Balance Amount (With GST ₹)</Label>
               <Input
                 id="tax-balance-amount"
                 readOnly
                 className="bg-muted/50 font-semibold tabular-nums"
                 value={formatInvoiceNumber(computed.balanceAmount)}
               />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+                <span>W/O GST: ₹{formatInvoiceNumber(computed.balanceBreakdown.withoutGst)}</span>
+                <span className="font-medium text-amber-700">
+                  GST Cut: ₹{formatInvoiceNumber(computed.balanceBreakdown.gstCut)}
+                </span>
+              </div>
             </div>
+          </div>
+
+          {/* Payment Summary Breakdown Table (Matches PDF Payment Summary UI) */}
+          <div className="overflow-hidden rounded-lg border">
+            <div className="flex items-center justify-between border-b bg-[#f3f7fd] px-4 py-2.5">
+              <span className="text-xs font-bold tracking-wide text-[#0450b4] uppercase">
+                Payment Summary Breakdown (Matches PDF)
+              </span>
+              <span className="text-xs font-medium text-muted-foreground">
+                Effective GST Rate:{" "}
+                {computed.effectiveGstPercent > 0
+                  ? `${formatInvoiceNumber(computed.effectiveGstPercent)}%`
+                  : "0%"}
+              </span>
+            </div>
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-[#0450b4] hover:bg-[#0450b4]">
+                  <TableHead className="text-white">Particulars</TableHead>
+                  <TableHead className="text-right text-white">With GST (₹)</TableHead>
+                  <TableHead className="text-right text-white">Without GST (₹)</TableHead>
+                  <TableHead className="text-right text-white">GST Cut (₹)</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow>
+                  <TableCell className="font-semibold">Total Deal Amount</TableCell>
+                  <TableCell className="text-right font-semibold tabular-nums">
+                    ₹{formatInvoiceNumber(computed.dealBreakdown.withGst)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    ₹{formatInvoiceNumber(computed.dealBreakdown.withoutGst)}
+                  </TableCell>
+                  <TableCell className="text-right font-medium text-amber-700 tabular-nums">
+                    ₹{formatInvoiceNumber(computed.dealBreakdown.gstCut)}
+                  </TableCell>
+                </TableRow>
+                <TableRow className="bg-muted/20">
+                  <TableCell className="font-semibold">Advance Amount</TableCell>
+                  <TableCell className="text-right font-semibold tabular-nums">
+                    ₹{formatInvoiceNumber(computed.advanceBreakdown.withGst)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    ₹{formatInvoiceNumber(computed.advanceBreakdown.withoutGst)}
+                  </TableCell>
+                  <TableCell className="text-right font-medium text-amber-700 tabular-nums">
+                    ₹{formatInvoiceNumber(computed.advanceBreakdown.gstCut)}
+                  </TableCell>
+                </TableRow>
+                <TableRow className="bg-[#f3f7fd] text-[#0450b4]">
+                  <TableCell className="font-bold">Balance Amount</TableCell>
+                  <TableCell className="text-right font-bold tabular-nums">
+                    ₹{formatInvoiceNumber(computed.balanceBreakdown.withGst)}
+                  </TableCell>
+                  <TableCell className="text-right font-semibold tabular-nums">
+                    ₹{formatInvoiceNumber(computed.balanceBreakdown.withoutGst)}
+                  </TableCell>
+                  <TableCell className="text-right font-semibold tabular-nums">
+                    ₹{formatInvoiceNumber(computed.balanceBreakdown.gstCut)}
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-3 border-t pt-4">
