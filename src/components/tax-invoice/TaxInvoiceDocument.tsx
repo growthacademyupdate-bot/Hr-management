@@ -31,6 +31,8 @@ export const TAX_COMPANY = {
   ],
 } as const;
 
+export type TaxAmountMode = "inclusive" | "exclusive";
+
 export interface TaxInvoiceItemInput {
   description: string;
   hsnSac: string;
@@ -42,12 +44,24 @@ export interface TaxInvoiceItemInput {
 export interface ComputedTaxInvoiceItem {
   description: string;
   hsnSac: string;
+  enteredAmount: number;
   amount: number;
+  withoutGstAmount: number;
   cgstPercent: number;
   cgstAmount: number;
   sgstPercent: number;
   sgstAmount: number;
+  igstAmount: number;
+  gstCutAmount: number;
+  withGstAmount: number;
+  totalGstPercent: number;
   total: number;
+}
+
+export interface GstAmountBreakdown {
+  withGst: number;
+  withoutGst: number;
+  gstCut: number;
 }
 
 export interface TaxInvoiceFormState {
@@ -59,6 +73,7 @@ export interface TaxInvoiceFormState {
   invoiceNumber: string;
   invoiceDate: string;
   placeOfSupply: string;
+  amountMode: TaxAmountMode;
   includeGst: boolean;
   igstPercent: string;
   items: TaxInvoiceItemInput[];
@@ -67,6 +82,7 @@ export interface TaxInvoiceFormState {
 }
 
 export interface ComputedTaxInvoice {
+  amountMode: TaxAmountMode;
   items: ComputedTaxInvoiceItem[];
   subTotal: number;
   totalCgst: number;
@@ -74,10 +90,14 @@ export interface ComputedTaxInvoice {
   totalCgstSgst: number;
   igstPercent: number;
   totalIgst: number;
+  totalGstCut: number;
   invoiceTotal: number;
   totalDealAmount: number;
   advanceAmount: number;
   balanceAmount: number;
+  dealBreakdown: GstAmountBreakdown;
+  advanceBreakdown: GstAmountBreakdown;
+  balanceBreakdown: GstAmountBreakdown;
   effectiveGstPercent: number;
   totalInWords: string;
 }
@@ -101,50 +121,125 @@ export function invoiceAmountInWords(value: number): string {
   return `${rupeeWords} Rupees and ${paiseWords} Paise Only.`;
 }
 
+export function splitAmountByGst(
+  amountWithGst: number,
+  gstPercent: number,
+): GstAmountBreakdown {
+  const roundedWithGst = round2(amountWithGst);
+  if (roundedWithGst === 0 || gstPercent <= 0) {
+    return {
+      withGst: roundedWithGst,
+      withoutGst: roundedWithGst,
+      gstCut: 0,
+    };
+  }
+
+  const sign = roundedWithGst < 0 ? -1 : 1;
+  const absWithGst = Math.abs(roundedWithGst);
+  const exactBase = absWithGst / (1 + gstPercent / 100);
+  const gstCut = round2((exactBase * gstPercent) / 100);
+  const withoutGst = round2(absWithGst - gstCut);
+
+  return {
+    withGst: roundedWithGst,
+    withoutGst: round2(sign * withoutGst),
+    gstCut: round2(sign * gstCut),
+  };
+}
+
 export function computeTaxInvoice(
   form: TaxInvoiceFormState,
   dealSynced: boolean,
 ): ComputedTaxInvoice {
+  const igstPercent = Math.max(0, Number(form.igstPercent) || 0);
+  const amountMode: TaxAmountMode = form.amountMode ?? "inclusive";
+
   const items: ComputedTaxInvoiceItem[] = form.items.map((item) => {
-    const amount = Math.max(0, Number(item.amount) || 0);
+    const enteredAmount = Math.max(0, Number(item.amount) || 0);
     const cgstPercent = form.includeGst ? Math.max(0, Number(item.cgstPercent) || 0) : 0;
     const sgstPercent = form.includeGst ? Math.max(0, Number(item.sgstPercent) || 0) : 0;
-    const cgstAmount = round2((amount * cgstPercent) / 100);
-    const sgstAmount = round2((amount * sgstPercent) / 100);
-    const total = round2(amount + cgstAmount + sgstAmount);
+    const totalGstPercent = round2(cgstPercent + sgstPercent + igstPercent);
+
+    let withoutGstAmount: number;
+    let cgstAmount: number;
+    let sgstAmount: number;
+    let igstAmount: number;
+    let gstCutAmount: number;
+    let withGstAmount: number;
+
+    if (amountMode === "inclusive") {
+      withGstAmount = round2(enteredAmount);
+      if (totalGstPercent > 0 && enteredAmount > 0) {
+        const exactBase = enteredAmount / (1 + totalGstPercent / 100);
+        cgstAmount = round2((exactBase * cgstPercent) / 100);
+        sgstAmount = round2((exactBase * sgstPercent) / 100);
+        igstAmount = round2((exactBase * igstPercent) / 100);
+        gstCutAmount = round2(cgstAmount + sgstAmount + igstAmount);
+        withoutGstAmount = round2(withGstAmount - gstCutAmount);
+      } else {
+        cgstAmount = 0;
+        sgstAmount = 0;
+        igstAmount = 0;
+        gstCutAmount = 0;
+        withoutGstAmount = withGstAmount;
+      }
+    } else {
+      withoutGstAmount = round2(enteredAmount);
+      cgstAmount = round2((withoutGstAmount * cgstPercent) / 100);
+      sgstAmount = round2((withoutGstAmount * sgstPercent) / 100);
+      igstAmount = round2((withoutGstAmount * igstPercent) / 100);
+      gstCutAmount = round2(cgstAmount + sgstAmount + igstAmount);
+      withGstAmount = round2(withoutGstAmount + gstCutAmount);
+    }
 
     return {
       description: item.description.trim(),
       hsnSac: item.hsnSac.trim(),
-      amount: round2(amount),
+      enteredAmount: round2(enteredAmount),
+      amount: withoutGstAmount,
+      withoutGstAmount,
       cgstPercent,
       cgstAmount,
       sgstPercent,
       sgstAmount,
-      total,
+      igstAmount,
+      gstCutAmount,
+      withGstAmount,
+      totalGstPercent,
+      total: withGstAmount,
     };
   });
 
-  const subTotal = round2(items.reduce((sum, item) => sum + item.amount, 0));
+  const subTotal = round2(items.reduce((sum, item) => sum + item.withoutGstAmount, 0));
   const totalCgst = round2(items.reduce((sum, item) => sum + item.cgstAmount, 0));
   const totalSgst = round2(items.reduce((sum, item) => sum + item.sgstAmount, 0));
   const totalCgstSgst = round2(totalCgst + totalSgst);
+  const totalIgst = round2(items.reduce((sum, item) => sum + item.igstAmount, 0));
+  const totalGstCut = round2(totalCgstSgst + totalIgst);
+  const invoiceTotal = round2(subTotal + totalGstCut);
 
-  const igstPercent = Math.max(0, Number(form.igstPercent) || 0);
-  const totalIgst = round2((subTotal * igstPercent) / 100);
-  const invoiceTotal = round2(subTotal + totalCgstSgst + totalIgst);
+  const effectiveGstPercent =
+    subTotal > 0 && totalGstCut > 0 ? round2((totalGstCut / subTotal) * 100) : 0;
 
   const totalDealAmount = dealSynced
     ? invoiceTotal
     : Math.max(0, round2(Number(form.totalDealAmount) || 0));
-  const advanceAmount = Math.max(0, round2(Number(form.advanceAmount) || 0));
-  const balanceAmount = round2(totalDealAmount - advanceAmount);
+  const dealBreakdown: GstAmountBreakdown = dealSynced
+    ? { withGst: invoiceTotal, withoutGst: subTotal, gstCut: totalGstCut }
+    : splitAmountByGst(totalDealAmount, effectiveGstPercent);
 
-  const totalGst = totalCgstSgst + totalIgst;
-  const effectiveGstPercent =
-    subTotal > 0 && totalGst > 0 ? round2((totalGst / subTotal) * 100) : 0;
+  const advanceAmount = Math.max(0, round2(Number(form.advanceAmount) || 0));
+  const advanceBreakdown = splitAmountByGst(advanceAmount, effectiveGstPercent);
+
+  const balanceAmount = round2(totalDealAmount - advanceAmount);
+  const balanceBreakdown: GstAmountBreakdown = {
+    withGst: balanceAmount,
+    withoutGst: round2(dealBreakdown.withoutGst - advanceBreakdown.withoutGst),
+    gstCut: round2(dealBreakdown.gstCut - advanceBreakdown.gstCut),
+  };
 
   return {
+    amountMode,
     items,
     subTotal,
     totalCgst,
@@ -152,10 +247,14 @@ export function computeTaxInvoice(
     totalCgstSgst,
     igstPercent,
     totalIgst,
+    totalGstCut,
     invoiceTotal,
     totalDealAmount,
     advanceAmount,
     balanceAmount,
+    dealBreakdown,
+    advanceBreakdown,
+    balanceBreakdown,
     effectiveGstPercent,
     totalInWords: invoiceAmountInWords(invoiceTotal),
   };
