@@ -234,6 +234,7 @@ interface SavedQuotation {
     cgstPercent: number;
     includeGst: boolean;
     serviceDetails: string;
+    adSetupCharges?: number;
   }[];
   additionalServices?: { description: string; amount: string }[];
 }
@@ -256,7 +257,7 @@ export default function QuotationGenerator() {
   });
 
   const [items, setItems] = useState([
-    { description: '', unitPrice: '', quantity: '1', sgstPercent: '9', cgstPercent: '9', includeGst: true, serviceDetails: '' }
+    { description: '', unitPrice: '', quantity: '1', sgstPercent: '9', cgstPercent: '9', includeGst: true, serviceDetails: '', adSetupCharges: '' }
   ]);
 
   const [additionalServices, setAdditionalServices] = useState<{ description: string, amount: string }[]>([]);
@@ -377,7 +378,7 @@ export default function QuotationGenerator() {
   };
 
   const addItem = () => {
-    setItems([...items, { description: '', unitPrice: '', quantity: '1', sgstPercent: '9', cgstPercent: '9', includeGst: true, serviceDetails: '' }]);
+    setItems([...items, { description: '', unitPrice: '', quantity: '1', sgstPercent: '9', cgstPercent: '9', includeGst: true, serviceDetails: '', adSetupCharges: '' }]);
   };
 
   const removeItem = (index: number) => {
@@ -418,7 +419,8 @@ export default function QuotationGenerator() {
         quantity: '1',
         cgstPercent: '9',
         sgstPercent: '9',
-        includeGst: true
+        includeGst: true,
+        adSetupCharges: '',
       };
       setItems(newItems);
     }
@@ -446,6 +448,7 @@ export default function QuotationGenerator() {
         cgstPercent: String(savedItem.cgstPercent ?? 0),
         includeGst: Boolean(savedItem.includeGst),
         serviceDetails: savedItem.serviceDetails || '',
+        adSetupCharges: savedItem.adSetupCharges !== undefined ? String(savedItem.adSetupCharges) : '',
       };
       setItems(newItems);
       return;
@@ -483,7 +486,8 @@ export default function QuotationGenerator() {
     (acc, item) => {
       const qty = item.quantity === '' ? 1 : Number(item.quantity);
       const subtotal = Number(item.unitPrice) * qty;
-      acc.subtotal += subtotal;
+      const setupCharges = Number(item.adSetupCharges) || 0;
+      acc.subtotal += subtotal + setupCharges;
 
       if (item.includeGst) {
         const sgst = (subtotal * (item.sgstPercent === '' ? 0 : Number(item.sgstPercent))) / 100;
@@ -547,7 +551,10 @@ export default function QuotationGenerator() {
     try {
       const payload = {
         ...formData,
-        items,
+        items: items.map(item => ({
+          ...item,
+          adSetupCharges: item.adSetupCharges ? Number(item.adSetupCharges) : 0,
+        })),
         additionalServices,
         subtotal: calculations.subtotal,
         sgstAmount: calculations.sgst,
@@ -585,6 +592,7 @@ export default function QuotationGenerator() {
           quantity: Number(item.quantity),
           sgstPercent: Number(item.sgstPercent || 0),
           cgstPercent: Number(item.cgstPercent || 0),
+          adSetupCharges: Number(item.adSetupCharges || 0),
         })),
         additionalServices: [...additionalServices],
       };
@@ -656,6 +664,8 @@ export default function QuotationGenerator() {
                 <div className="space-y-4">
                   {items.map((item, index) => {
                     const baseAmount = Number(item.unitPrice) * Number(item.quantity);
+                    const isMetaAdsItem = (item.description || '').toLowerCase().includes('meta') || (index === 0 && selectedTemplate === 'metaAds');
+                    const setupCharges = Number(item.adSetupCharges) || 0;
                     const itemSgst = item.includeGst ? baseAmount * Number(item.sgstPercent || 0) / 100 : 0;
                     const itemCgst = item.includeGst ? baseAmount * Number(item.cgstPercent || 0) / 100 : 0;
 
@@ -666,13 +676,16 @@ export default function QuotationGenerator() {
                             <p className="font-semibold">{item.description}</p>
                             <p className="text-xs text-muted-foreground">Item {index + 1}</p>
                           </div>
-                          <p className="text-lg font-bold tabular-nums">₹{(baseAmount + itemSgst + itemCgst).toFixed(2)}</p>
+                          <p className="text-lg font-bold tabular-nums">₹{(baseAmount + setupCharges + itemSgst + itemCgst).toFixed(2)}</p>
                         </div>
-                        <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                          <PreviewField label="Rate / Unit Price" value={`₹${Number(item.unitPrice).toFixed(2)}`} />
+                        <div className={`grid gap-4 p-4 sm:grid-cols-2 ${isMetaAdsItem ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+                          <PreviewField label={isMetaAdsItem ? "Monthly Budget" : (selectedTemplate === 'rcs' ? "Rate" : "Unit Price")} value={`₹${Number(item.unitPrice).toFixed(2)}`} />
                           <PreviewField label="Quantity" value={item.quantity} />
                           <PreviewField label="SGST" value={item.includeGst ? `${item.sgstPercent || 0}% · ₹${itemSgst.toFixed(2)}` : "Not applicable"} />
                           <PreviewField label="CGST" value={item.includeGst ? `${item.cgstPercent || 0}% · ₹${itemCgst.toFixed(2)}` : "Not applicable"} />
+                          {isMetaAdsItem && (
+                            <PreviewField label="Ad Setup Charges (One Time)" value={setupCharges > 0 ? `₹${setupCharges.toFixed(2)}` : "—"} />
+                          )}
                         </div>
                         {item.serviceDetails.trim() && (
                           <div className="border-t p-4">
@@ -983,32 +996,52 @@ export default function QuotationGenerator() {
                     />
                   </div>
                 </div>
-                <div className={`grid grid-cols-1 gap-4 ${selectedTemplate === 'rcs' ? 'md:grid-cols-4' : 'md:grid-cols-5'}`}>
-                  <div className="space-y-2">
-                    <Label>{selectedTemplate === 'rcs' ? 'Rate' : 'Unit Price'} <span className="text-rose-600">*</span></Label>
-                    <Input type="number" value={item.unitPrice} onChange={e => handleItemChange(index, 'unitPrice', e.target.value)} placeholder="0.00" aria-required="true" className={requiredInputClass} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Quantity <span className="text-rose-600">*</span></Label>
-                    <Input type="number" value={item.quantity} onChange={e => handleItemChange(index, 'quantity', e.target.value)} placeholder="1" aria-required="true" className={requiredInputClass} />
-                  </div>
-                  {selectedTemplate === 'rcs' && (
-                    <div className="space-y-2">
-                      <Label>Amount</Label>
-                      <div className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm font-semibold tabular-nums">
-                        ₹{(Number(item.unitPrice || 0) * Number(item.quantity || 0)).toFixed(2)}
+                {(() => {
+                  const isMetaAdsItem = (item.description || '').toLowerCase().includes('meta') || (index === 0 && selectedTemplate === 'metaAds');
+                  const priceLabel = isMetaAdsItem ? 'Monthly Budget' : (selectedTemplate === 'rcs' ? 'Rate' : 'Unit Price');
+                  const gridColsClass = selectedTemplate === 'rcs' ? 'md:grid-cols-4' : (isMetaAdsItem ? 'md:grid-cols-5' : 'md:grid-cols-4');
+
+                  return (
+                    <div className={`grid grid-cols-1 gap-4 ${gridColsClass}`}>
+                      <div className="space-y-2">
+                        <Label>{priceLabel} <span className="text-rose-600">*</span></Label>
+                        <Input type="number" value={item.unitPrice} onChange={e => handleItemChange(index, 'unitPrice', e.target.value)} placeholder="0.00" aria-required="true" className={requiredInputClass} />
                       </div>
+                      <div className="space-y-2">
+                        <Label>Quantity <span className="text-rose-600">*</span></Label>
+                        <Input type="number" value={item.quantity} onChange={e => handleItemChange(index, 'quantity', e.target.value)} placeholder="1" aria-required="true" className={requiredInputClass} />
+                      </div>
+                      {selectedTemplate === 'rcs' && (
+                        <div className="space-y-2">
+                          <Label>Amount</Label>
+                          <div className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm font-semibold tabular-nums">
+                            ₹{(Number(item.unitPrice || 0) * Number(item.quantity || 0)).toFixed(2)}
+                          </div>
+                        </div>
+                      )}
+                      <div className="space-y-2">
+                        <Label>SGST %</Label>
+                        <Input type="number" value={item.sgstPercent} onChange={e => handleItemChange(index, 'sgstPercent', e.target.value)} placeholder="0" className={manualInputClass} />
+                      </div>
+                      <div className="space-y-2">
+                        <Label>CGST %</Label>
+                        <Input type="number" value={item.cgstPercent} onChange={e => handleItemChange(index, 'cgstPercent', e.target.value)} placeholder="0" className={manualInputClass} />
+                      </div>
+                      {isMetaAdsItem && (
+                        <div className="space-y-2">
+                          <Label>Ad Setup Charges (One Time)</Label>
+                          <Input
+                            type="number"
+                            value={item.adSetupCharges || ''}
+                            onChange={e => handleItemChange(index, 'adSetupCharges', e.target.value)}
+                            placeholder="0.00"
+                            className={manualInputClass}
+                          />
+                        </div>
+                      )}
                     </div>
-                  )}
-                  <div className="space-y-2">
-                    <Label>SGST %</Label>
-                    <Input type="number" value={item.sgstPercent} onChange={e => handleItemChange(index, 'sgstPercent', e.target.value)} placeholder="0" className={manualInputClass} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>CGST %</Label>
-                    <Input type="number" value={item.cgstPercent} onChange={e => handleItemChange(index, 'cgstPercent', e.target.value)} placeholder="0" className={manualInputClass} />
-                  </div>
-                </div>
+                  );
+                })()}
                 <div className="flex items-center space-x-2 pt-2">
                   <Checkbox id={`gst-${index}`} checked={item.includeGst} onCheckedChange={(c) => handleItemChange(index, 'includeGst', !!c)} />
                   <Label htmlFor={`gst-${index}`} className="font-normal cursor-pointer text-sm">Include GST (CGST + SGST)</Label>
