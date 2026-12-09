@@ -16,6 +16,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { MandatoryTrainingModal } from "@/components/MandatoryTrainingModal";
+import { ActivityStatusPill } from "@/components/attendance/ActivityMonitorProvider";
 import { validateSalesLogoutStatus } from "@/app/actions";
 import { toast } from "sonner";
 
@@ -482,6 +483,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
           {/* 3. Notifications & Controls Right */}
           <div className="flex items-center gap-2 ml-auto">
+            <ActivityStatusPill />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon" className="relative">
