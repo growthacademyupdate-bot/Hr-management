@@ -847,11 +847,37 @@ export async function autoCloseOrphanSessions(targetEmployeeId?: string) {
         }
       }
 
+      if (rec.idleLogs && rec.idleLogs.length > 0) {
+        for (const idle of rec.idleLogs) {
+          if (idle.isActiveIdle && !idle.endedAt) {
+            const idleEnd = rec.lastHeartbeatAt ? new Date(rec.lastHeartbeatAt) : shiftEndDate;
+            const startMs = new Date(idle.startedAt).getTime();
+            const safeEnd = idleEnd.getTime() > startMs ? idleEnd : shiftEndDate;
+            const dur = Math.max(0, Math.floor((safeEnd.getTime() - startMs) / 1000));
+            idle.endedAt = safeEnd;
+            idle.durationSeconds = dur;
+            idle.deductedSeconds = idle.reviewStatus === "approved_as_work" ? 0 : dur;
+            idle.isActiveIdle = false;
+            modified = true;
+          }
+        }
+      }
+
       if (modified || rec.status === "Present" || rec.status === "Late" || !rec.lastLogoutAt) {
-        const totalSecs = (rec.sessions || []).reduce((acc: number, s: any) => acc + (s.durationSeconds || 0), 0);
-        rec.totalWorkingSeconds = totalSecs;
-        rec.totalWorkingHours = Number((totalSecs / 3600).toFixed(2));
+        const grossSecs = (rec.sessions || []).reduce((acc: number, s: any) => acc + (s.durationSeconds || 0), 0);
+        const deductedIdleSecs = (rec.idleLogs || []).reduce(
+          (acc: number, l: any) => acc + (l.reviewStatus === "approved_as_work" ? 0 : (l.deductedSeconds ?? l.durationSeconds ?? 0)),
+          0
+        );
+        const netSecs = Math.max(0, grossSecs - deductedIdleSecs);
+        rec.grossWorkingSeconds = grossSecs;
+        rec.idleSeconds = deductedIdleSecs;
+        rec.activeSeconds = netSecs;
+        rec.totalWorkingSeconds = netSecs;
+        rec.totalWorkingHours = Number((netSecs / 3600).toFixed(2));
         rec.workingHours = rec.totalWorkingHours;
+        rec.currentActivityStatus = "offline";
+        rec.productivity = grossSecs > 0 ? Math.min(100, Math.round((netSecs / grossSecs) * 100)) : 100;
         const lastSession = rec.sessions?.[rec.sessions.length - 1];
         if (lastSession) {
           rec.lastLogoutAt = lastSession.logoutAt;
@@ -908,10 +934,13 @@ async function logLoginActivity(employeeId: string) {
   if (!existing) {
     // 9:00 AM to 6:00 PM tracking: Mark as "Late" if login is after 09:45 AM
     const initialStatus = time > "09:45" ? "Late" : "Present";
-    existing = new Attendance({ id: `${employeeId}-${date}`, employeeId, date, firstLoginAt: now, sessions: [], status: initialStatus, productivity: 80, loginTime: time });
+    existing = new Attendance({ id: `${employeeId}-${date}`, employeeId, date, firstLoginAt: now, lastActivityAt: now, lastHeartbeatAt: now, currentActivityStatus: "active", sessions: [], idleLogs: [], status: initialStatus, productivity: 100, loginTime: time });
   } else if (existing.status === "Absent") {
     existing.status = time > "09:45" ? "Late" : "Present";
   }
+  existing.lastActivityAt = now;
+  existing.lastHeartbeatAt = now;
+  existing.currentActivityStatus = "active";
   
   const activeSession = existing.sessions?.find((s: any) => !s.logoutAt);
   if (!activeSession) {
@@ -962,13 +991,38 @@ export async function logLogoutActivity(employeeId: string) {
   
   const rec = await Attendance.findOne({ employeeId, date });
   if (rec) {
+    if (rec.idleLogs && rec.idleLogs.length > 0) {
+      for (const idle of rec.idleLogs) {
+        if (idle.isActiveIdle && !idle.endedAt) {
+          const dur = Math.max(0, Math.floor((now.getTime() - new Date(idle.startedAt).getTime()) / 1000));
+          idle.endedAt = now;
+          idle.durationSeconds = dur;
+          idle.deductedSeconds = idle.reviewStatus === "approved_as_work" ? 0 : dur;
+          idle.isActiveIdle = false;
+        }
+      }
+    }
+
     const activeSession = rec.sessions?.find((s: any) => !s.logoutAt);
     if (activeSession) {
       activeSession.logoutAt = now;
-      activeSession.durationSeconds = Math.floor((now.getTime() - activeSession.loginAt.getTime()) / 1000);
-      rec.totalWorkingSeconds = (rec.totalWorkingSeconds || 0) + activeSession.durationSeconds;
-      rec.totalWorkingHours = Number((rec.totalWorkingSeconds / 3600).toFixed(2));
-      rec.workingHours = rec.totalWorkingHours; 
+      activeSession.durationSeconds = Math.max(0, Math.floor((now.getTime() - activeSession.loginAt.getTime()) / 1000));
+
+      const grossSecs = (rec.sessions || []).reduce((acc: number, s: any) => acc + (s.durationSeconds || 0), 0);
+      const deductedIdleSecs = (rec.idleLogs || []).reduce(
+        (acc: number, l: any) => acc + (l.reviewStatus === "approved_as_work" ? 0 : (l.deductedSeconds ?? l.durationSeconds ?? 0)),
+        0
+      );
+      const netSecs = Math.max(0, grossSecs - deductedIdleSecs);
+
+      rec.grossWorkingSeconds = grossSecs;
+      rec.idleSeconds = deductedIdleSecs;
+      rec.activeSeconds = netSecs;
+      rec.totalWorkingSeconds = netSecs;
+      rec.totalWorkingHours = Number((netSecs / 3600).toFixed(2));
+      rec.workingHours = rec.totalWorkingHours;
+      rec.productivity = grossSecs > 0 ? Math.min(100, Math.round((netSecs / grossSecs) * 100)) : 100;
+      rec.currentActivityStatus = "offline";
       rec.lastLogoutAt = now;
       rec.logoutTime = time; 
       

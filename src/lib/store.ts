@@ -32,8 +32,24 @@ export interface AttendanceSession {
   forgotLogout?: boolean;
   autoClosed?: boolean;
 }
+export interface AttendanceIdleLog {
+  id: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationSeconds: number;
+  deductedSeconds: number;
+  reason?: string;
+  category?: string;
+  submittedAt?: string | null;
+  reviewStatus: "pending" | "approved_as_work" | "kept_deducted";
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  adminNote?: string;
+  isActiveIdle?: boolean;
+  suspiciousJiggle?: boolean;
+}
 export interface AttendanceRecord {
-  id: string; employeeId: string; date: string; loginTime: string | null; logoutTime: string | null; workingHours: number; status: string; productivity: number; firstLoginAt?: string; lastLogoutAt?: string; totalWorkingSeconds?: number; totalWorkingHours?: number; sessions?: AttendanceSession[]; isForgotLogout?: boolean;
+  id: string; employeeId: string; date: string; loginTime: string | null; logoutTime: string | null; workingHours: number; status: string; productivity: number; firstLoginAt?: string; lastLogoutAt?: string; grossWorkingSeconds?: number; activeSeconds?: number; idleSeconds?: number; totalWorkingSeconds?: number; totalWorkingHours?: number; sessions?: AttendanceSession[]; idleLogs?: AttendanceIdleLog[]; lastActivityAt?: string; lastHeartbeatAt?: string; currentActivityStatus?: string; activityModeNote?: string; activityStats?: { mouseMoves: number; clicks: number; keyEvents: number }; isForgotLogout?: boolean;
 }
 export interface Task {
   id: string; title: string; description: string; assignedTo: string; assignedBy: string; priority: "low" | "medium" | "high" | "urgent"; status: "assigned" | "working_progress" | "completed" | "reviewed"; assignDate: string; dueDate: string; startedAt: string | null; completedAt: string | null; reviewedAt: string | null; hrRating: string | null; hrReview: string | null; reviewedBy: string | null; createdAt: string; updatedAt: string;
@@ -652,6 +668,7 @@ export const ROLE_MENUS: Record<Role, { label: string; to: string; icon: string 
   hr: [
     { label: "Dashboard", to: "/dashboard", icon: "LayoutDashboard" },
     { label: "Employees", to: "/employees", icon: "Users" },
+    { label: "Attendance", to: "/attendance", icon: "CalendarCheck" },
     { label: "Daily Reports", to: "/daily-report", icon: "ClipboardList" },
     { label: "Daily Training Reports", to: "/daily-training-reports", icon: "GraduationCap" },
     { label: "Tasks", to: "/tasks", icon: "ListTodo" },

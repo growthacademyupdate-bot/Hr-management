@@ -41,6 +41,8 @@ export default function SettingsPage() {
     office_checkout_time: "18:00",
     office_grace_period: "15",
     full_day_hours: "8",
+    idle_monitoring_enabled: "true",
+    idle_threshold_minutes: "60",
     annual_casual_leaves: "12",
     annual_sick_leaves: "12",
     auto_approve_leaves: "false",
@@ -313,6 +315,36 @@ export default function SettingsPage() {
                         max="24"
                         value={settings.full_day_hours} 
                         onChange={(e) => updateKey("full_day_hours", e.target.value)} 
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="idle_threshold_minutes" className="flex items-center gap-1.5">
+                        Idle Deduction Threshold (Minutes)
+                        <span title="If mouse/keyboard has no activity for this many minutes, non-working time is deducted and reason is requested">
+                          <HelpCircle className="h-3.5 w-3.5 text-muted-foreground" />
+                        </span>
+                      </Label>
+                      <Input
+                        id="idle_threshold_minutes"
+                        type="number"
+                        min="1"
+                        max="240"
+                        value={settings.idle_threshold_minutes}
+                        onChange={(e) => updateKey("idle_threshold_minutes", e.target.value)}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg border p-3 md:col-span-2">
+                      <div>
+                        <div className="text-sm font-medium">Enable Mouse &amp; Activity Idle Monitoring</div>
+                        <div className="text-xs text-muted-foreground">
+                          Automatically pause/deduct working hours after {settings.idle_threshold_minutes || 60} min of inactivity and ask employee for reason.
+                        </div>
+                      </div>
+                      <Switch
+                        checked={settings.idle_monitoring_enabled !== "false"}
+                        onCheckedChange={(checked) =>
+                          updateKey("idle_monitoring_enabled", checked ? "true" : "false")
+                        }
                       />
                     </div>
                   </div>

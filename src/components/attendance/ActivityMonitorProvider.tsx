@@ -1,0 +1,540 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useAuth, api } from "@/lib/store";
+import {
+  DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+  DEFAULT_IDLE_THRESHOLD_MINUTES,
+  formatShortDuration,
+  getIstDateKey,
+  type ActivityStatus,
+  type IdleReasonCategory,
+} from "@/lib/attendance-activity";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { AlertTriangle, Coffee, MonitorCheck, PauseCircle, PhoneCall, Send } from "lucide-react";
+import { toast } from "sonner";
+
+interface PendingReasonLog {
+  id: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationSeconds: number;
+  deductedSeconds: number;
+}
+
+interface HeartbeatState {
+  attendanceId?: string;
+  monitoringEnabled: boolean;
+  thresholdMinutes: number;
+  currentActivityStatus: ActivityStatus;
+  idleSecondsCurrent: number;
+  grossSeconds: number;
+  deductedIdleSeconds: number;
+  netWorkingSeconds: number;
+  activityModeNote?: string;
+  pendingReasonLog: PendingReasonLog | null;
+}
+
+const REASON_CATEGORIES: { value: IdleReasonCategory; label: string }[] = [
+  { value: "client_call", label: "Client Call" },
+  { value: "meeting", label: "Team / Client Meeting" },
+  { value: "break", label: "Tea / Lunch Break" },
+  { value: "technical", label: "Power / Internet / System Issue" },
+  { value: "personal", label: "Personal Work" },
+  { value: "other", label: "Other" },
+];
+
+function formatTimeRange(startIso: string, endIso: string | null): string {
+  const fmt = (iso: string) =>
+    new Date(iso).toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
+  return `${fmt(startIso)} – ${endIso ? fmt(endIso) : "Now"}`;
+}
+
+export function ActivityStatusPill() {
+  const user = useAuth();
+  const employeeId = user?.employeeId || user?.id;
+  const isEmployee = user?.role === "employee" && Boolean(employeeId);
+
+  const [state, setState] = useState<HeartbeatState>({
+    monitoringEnabled: true,
+    thresholdMinutes: DEFAULT_IDLE_THRESHOLD_MINUTES,
+    currentActivityStatus: "active",
+    idleSecondsCurrent: 0,
+    grossSeconds: 0,
+    deductedIdleSeconds: 0,
+    netWorkingSeconds: 0,
+    pendingReasonLog: null,
+  });
+
+  const [category, setCategory] = useState<IdleReasonCategory>("other");
+  const [reason, setReason] = useState("");
+  const [submittingReason, setSubmittingReason] = useState(false);
+  const [modeNote, setModeNote] = useState("");
+  const [switchingMode, setSwitchingMode] = useState(false);
+
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const tabHiddenAtRef = useRef<number | null>(null);
+  const countsRef = useRef({ moves: 0, clicks: 0, keys: 0 });
+  const hasActivitySincePingRef = useRef(false);
+  const lastStatusRef = useRef<ActivityStatus>("active");
+
+  const storageKey = employeeId ? `wm_last_activity_${employeeId}_${getIstDateKey()}` : "";
+
+  const sendHeartbeat = useCallback(
+    async (forceHasActivity?: boolean) => {
+      if (!isEmployee || !employeeId) return;
+
+      const tabHidden =
+        typeof document !== "undefined" && document.visibilityState === "hidden";
+      const hasActivity =
+        typeof forceHasActivity === "boolean" ? forceHasActivity : hasActivitySincePingRef.current;
+      const counts = { ...countsRef.current };
+      countsRef.current = { moves: 0, clicks: 0, keys: 0 };
+      hasActivitySincePingRef.current = false;
+
+      try {
+        const res = await fetch("/api/attendance/heartbeat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            employeeId,
+            hasActivity,
+            tabHidden,
+            lastActivityAtMs: lastActivityAtRef.current,
+            activityCounts: counts,
+            source: "web",
+          }),
+        });
+        const json = await res.json();
+        if (json?.success && json.data) {
+          const data = json.data as HeartbeatState;
+          setState(data);
+          lastStatusRef.current = data.currentActivityStatus;
+        }
+      } catch (err) {
+        console.error("Activity heartbeat error:", err);
+      }
+    },
+    [employeeId, isEmployee],
+  );
+
+  useEffect(() => {
+    if (!isEmployee || !employeeId) return;
+
+    try {
+      const saved = storageKey ? localStorage.getItem(storageKey) : null;
+      if (saved) {
+        const parsed = Number(saved);
+        if (!Number.isNaN(parsed) && parsed > 0 && parsed <= Date.now()) {
+          lastActivityAtRef.current = parsed;
+        }
+      } else if (storageKey) {
+        localStorage.setItem(storageKey, String(lastActivityAtRef.current));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    let lastMoveTrackMs = 0;
+    const recordActivity = (kind: "move" | "click" | "key") => {
+      const now = Date.now();
+      if (kind === "move") {
+        countsRef.current.moves += 1;
+        if (now - lastMoveTrackMs < 2000) return;
+        lastMoveTrackMs = now;
+      } else if (kind === "click") {
+        countsRef.current.clicks += 1;
+      } else {
+        countsRef.current.keys += 1;
+      }
+
+      const wasStopped = lastStatusRef.current === "stopped";
+      lastActivityAtRef.current = now;
+      hasActivitySincePingRef.current = true;
+
+      try {
+        if (storageKey) localStorage.setItem(storageKey, String(now));
+      } catch {
+        // Ignore storage errors
+      }
+
+      // Immediately notify server when mouse moves after >= 60 min stopped so Reason Modal opens
+      if (wasStopped) {
+        lastStatusRef.current = "active";
+        sendHeartbeat(true);
+      }
+    };
+
+    const onMouseMove = () => recordActivity("move");
+    const onMouseDown = () => recordActivity("click");
+    const onKeyDown = () => recordActivity("key");
+    const onWheel = () => recordActivity("move");
+
+    const onVisibilityChange = () => {
+      const now = Date.now();
+      if (document.visibilityState === "hidden") {
+        // Tab switched: pause idle clock while working in another tab
+        if (tabHiddenAtRef.current === null) {
+          tabHiddenAtRef.current = now;
+        }
+        sendHeartbeat(false);
+      } else {
+        // Returned to tab: do NOT count switched-tab time toward 60-min mouse inactivity
+        if (tabHiddenAtRef.current !== null && lastStatusRef.current !== "stopped") {
+          const hiddenDurationMs = Math.max(0, now - tabHiddenAtRef.current);
+          lastActivityAtRef.current = Math.min(now, lastActivityAtRef.current + hiddenDurationMs);
+          try {
+            if (storageKey) localStorage.setItem(storageKey, String(lastActivityAtRef.current));
+          } catch {
+            // Ignore storage errors
+          }
+        }
+        tabHiddenAtRef.current = null;
+        sendHeartbeat(true);
+      }
+    };
+
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
+    window.addEventListener("pointermove", onMouseMove, { passive: true });
+    window.addEventListener("mousedown", onMouseDown, { passive: true });
+    window.addEventListener("touchstart", onMouseDown, { passive: true });
+    window.addEventListener("keydown", onKeyDown, { passive: true });
+    window.addEventListener("wheel", onWheel, { passive: true });
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    sendHeartbeat(false);
+
+    const interval = setInterval(() => {
+      sendHeartbeat();
+    }, DEFAULT_HEARTBEAT_INTERVAL_SECONDS * 1000);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("pointermove", onMouseMove);
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("touchstart", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", onWheel);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [employeeId, isEmployee, sendHeartbeat, storageKey]);
+
+  const handleModeSwitch = async (mode: "active" | "meeting" | "break") => {
+    if (!employeeId || switchingMode) return;
+    setSwitchingMode(true);
+    try {
+      const res = await fetch("/api/attendance/mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          employeeId,
+          mode,
+          note:
+            mode === "meeting"
+              ? modeNote.trim() || "Client Call / Meeting"
+              : mode === "break"
+                ? modeNote.trim() || "Break"
+                : "",
+        }),
+      });
+      const json = await res.json();
+      if (!json?.success) throw new Error(json?.error || "Failed to update status");
+      setModeNote("");
+      lastActivityAtRef.current = Date.now();
+      try {
+        if (storageKey) localStorage.setItem(storageKey, String(lastActivityAtRef.current));
+      } catch {
+        // Ignore storage errors
+      }
+      await sendHeartbeat(mode !== "break");
+      await api.refreshDB(true);
+      toast.success(
+        mode === "meeting"
+          ? "Switched to Meeting / Call mode (idle deduction paused)."
+          : mode === "break"
+            ? "Switched to Break mode (working timer paused)."
+            : "Resumed Active working mode.",
+      );
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to switch mode");
+    } finally {
+      setSwitchingMode(false);
+    }
+  };
+
+  const handleSubmitReason = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!state.pendingReasonLog || !employeeId) return;
+    if (!reason.trim()) {
+      toast.error("Please enter a reason for the inactive period.");
+      return;
+    }
+
+    setSubmittingReason(true);
+    try {
+      const res = await fetch("/api/attendance/idle-reason", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          employeeId,
+          attendanceId: state.attendanceId,
+          idleLogId: state.pendingReasonLog.id,
+          category,
+          reason: reason.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!json?.success) throw new Error(json?.error || "Failed to submit reason");
+
+      toast.success("Reason submitted and sent to Admin & HR.");
+      setReason("");
+      setCategory("other");
+      await sendHeartbeat(true);
+      await api.refreshDB(true);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Could not submit reason");
+    } finally {
+      setSubmittingReason(false);
+    }
+  };
+
+  if (!isEmployee) return null;
+
+  // Never show an "idle" status until >= 60 min threshold is exceeded
+  const statusConfig: Record<
+    ActivityStatus,
+    { label: string; dotClass: string; badgeClass: string }
+  > = {
+    active: {
+      label: "Active",
+      dotClass: "bg-emerald-500",
+      badgeClass: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+    },
+    stopped: {
+      label: `Stopped (${formatShortDuration(state.idleSecondsCurrent)})`,
+      dotClass: "bg-red-500",
+      badgeClass: "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300",
+    },
+    meeting: {
+      label: "In Meeting",
+      dotClass: "bg-violet-500",
+      badgeClass: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+    },
+    break: {
+      label: "On Break",
+      dotClass: "bg-orange-500",
+      badgeClass: "border-orange-500/30 bg-orange-500/10 text-orange-700 dark:text-orange-300",
+    },
+    offline: {
+      label: "Logged Out",
+      dotClass: "bg-slate-400",
+      badgeClass: "border-slate-300 bg-slate-100 text-slate-600",
+    },
+  };
+
+  const currentCfg = statusConfig[state.currentActivityStatus] || statusConfig.active;
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className={`hidden sm:inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition hover:opacity-90 cursor-pointer ${currentCfg.badgeClass}`}
+            title="Live Attendance Activity Monitor"
+          >
+            <span className={`h-2 w-2 rounded-full ${currentCfg.dotClass} animate-pulse`} />
+            <span>{currentCfg.label}</span>
+            <span className="opacity-60">•</span>
+            <span className="font-mono font-semibold">
+              {formatShortDuration(state.netWorkingSeconds)}
+            </span>
+            {state.deductedIdleSeconds > 0 && (
+              <span className="text-[11px] font-mono text-red-600 dark:text-red-400">
+                (-{formatShortDuration(state.deductedIdleSeconds)})
+              </span>
+            )}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-72 p-2">
+          <DropdownMenuLabel className="pb-1">
+            <div className="flex items-center justify-between">
+              <span>Activity Monitor</span>
+              <Badge variant="outline" className="text-[10px]">
+                Rule: {state.thresholdMinutes}m
+              </Badge>
+            </div>
+          </DropdownMenuLabel>
+          <div className="px-2 py-1.5 text-xs text-muted-foreground space-y-1">
+            <div className="flex justify-between">
+              <span>Net Working Time:</span>
+              <span className="font-semibold text-foreground font-mono">
+                {formatShortDuration(state.netWorkingSeconds)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Idle Deducted:</span>
+              <span className="font-semibold text-red-600 font-mono">
+                {formatShortDuration(state.deductedIdleSeconds)}
+              </span>
+            </div>
+          </div>
+          <DropdownMenuSeparator />
+          <div className="px-2 py-1.5">
+            <Input
+              placeholder="Optional note (e.g. Client call)"
+              value={modeNote}
+              onChange={(e) => setModeNote(e.target.value)}
+              className="h-8 text-xs"
+            />
+          </div>
+          <DropdownMenuItem
+            disabled={switchingMode}
+            onClick={() => handleModeSwitch("active")}
+            className="cursor-pointer"
+          >
+            <MonitorCheck className="mr-2 h-4 w-4 text-emerald-600" />
+            Working (Active)
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={switchingMode}
+            onClick={() => handleModeSwitch("meeting")}
+            className="cursor-pointer"
+          >
+            <PhoneCall className="mr-2 h-4 w-4 text-violet-600" />
+            In Meeting / Client Call
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={switchingMode}
+            onClick={() => handleModeSwitch("break")}
+            className="cursor-pointer"
+          >
+            <Coffee className="mr-2 h-4 w-4 text-orange-600" />
+            Take Break (Pause Timer)
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {/* Mandatory 60-Min Reason Window when employee returns after >= threshold mouse inactivity */}
+      <Dialog open={Boolean(state.pendingReasonLog)} onOpenChange={() => {}}>
+        <DialogContent
+          className="sm:max-w-lg [&>button]:hidden"
+          onInteractOutside={(e) => e.preventDefault()}
+          onEscapeKeyDown={(e) => e.preventDefault()}
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="h-5 w-5" />
+              Inactivity Detected — Reason Required
+            </DialogTitle>
+            <DialogDescription>
+              No mouse movement was detected for{" "}
+              <strong className="text-foreground">
+                {formatShortDuration(state.pendingReasonLog?.durationSeconds)}
+              </strong>{" "}
+              (exceeded {state.thresholdMinutes} min limit). This duration has been deducted from
+              your working hours and will be sent to Admin &amp; HR.
+            </DialogDescription>
+          </DialogHeader>
+
+          {state.pendingReasonLog && (
+            <form onSubmit={handleSubmitReason} className="space-y-4">
+              <div className="rounded-lg border bg-amber-50/70 dark:bg-amber-950/20 p-3 text-xs space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Inactive Window:</span>
+                  <span className="font-semibold">
+                    {formatTimeRange(
+                      state.pendingReasonLog.startedAt,
+                      state.pendingReasonLog.endedAt,
+                    )}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Deducted From Working Hours:</span>
+                  <span className="font-bold text-red-600 dark:text-red-400 font-mono">
+                    -{formatShortDuration(state.pendingReasonLog.deductedSeconds)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-muted-foreground">Select Category</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {REASON_CATEGORIES.map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      onClick={() => setCategory(item.value)}
+                      className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                        category === item.value
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "bg-background hover:bg-muted"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label htmlFor="idle-reason-input" className="text-xs font-medium">
+                  Reason for not working <span className="text-destructive">*</span>
+                </label>
+                <Textarea
+                  id="idle-reason-input"
+                  rows={3}
+                  placeholder="Explain why you were away or inactive (e.g., Client discussion, power cut, lunch break)..."
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  required
+                />
+              </div>
+
+              <DialogFooter>
+                <Button type="submit" disabled={submittingReason} className="w-full sm:w-auto">
+                  {submittingReason ? (
+                    <>
+                      <PauseCircle className="mr-2 h-4 w-4 animate-spin" />
+                      Sending to Admin &amp; HR...
+                    </>
+                  ) : (
+                    <>
+                      <Send className="mr-2 h-4 w-4" />
+                      Submit Reason to Admin &amp; HR
+                    </>
+                  )}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
