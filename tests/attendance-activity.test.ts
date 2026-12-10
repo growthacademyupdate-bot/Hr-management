@@ -30,7 +30,7 @@ const {
 
 describe("attendance-activity helpers", () => {
   it("exposes expected default monitoring constants", () => {
-    assert.equal(DEFAULT_IDLE_THRESHOLD_MINUTES, 60);
+    assert.equal(DEFAULT_IDLE_THRESHOLD_MINUTES, 120);
     assert.equal(DEFAULT_HEARTBEAT_INTERVAL_SECONDS, 30);
   });
 

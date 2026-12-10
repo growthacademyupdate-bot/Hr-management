@@ -44,6 +44,7 @@ const AttendanceSchema = new mongoose.Schema({
 
   lastActivityAt: { type: Date, default: null },
   lastHeartbeatAt: { type: Date, default: null },
+  isTabHidden: { type: Boolean, default: false },
   currentActivityStatus: { type: String, default: "active" }, // active | idle | stopped | meeting | break | offline
   activityModeNote: { type: String, default: "" },
   activityStats: {

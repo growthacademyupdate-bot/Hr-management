@@ -95,7 +95,7 @@ describe("Attendance Activity API Route Handlers", () => {
     createdActivities = [];
 
     mock.method(Setting, "findOne", (query: any) => {
-      if (query?.key === "idle_threshold_minutes") return makeLeanQuery({ value: "60" });
+      if (query?.key === "idle_threshold_minutes") return makeLeanQuery({ value: "120" });
       if (query?.key === "idle_monitoring_enabled") return makeLeanQuery({ value: "true" });
       return makeLeanQuery(null);
     });
@@ -130,19 +130,19 @@ describe("Attendance Activity API Route Handlers", () => {
     assert.equal(json.success, false);
   });
 
-  it("heartbeat stays active at 10 min, ignores tab-switched time, and stops/deducts only at >= 60 min", async () => {
+  it("heartbeat stays active at 70 min, ignores tab-switched time, and stops/deducts only at >= 120 min", async () => {
     const now = Date.now();
-    const tenMinAgo = new Date(now - 10 * 60 * 1000);
     const seventyMinAgo = new Date(now - 70 * 60 * 1000);
+    const oneThirtyMinAgo = new Date(now - 130 * 60 * 1000);
 
     const record: any = {
       id: "EMP001-2026-12-09",
       employeeId: "EMP001",
       date: "2026-12-09",
-      firstLoginAt: new Date(now - 2 * 3600 * 1000),
-      lastActivityAt: tenMinAgo,
+      firstLoginAt: new Date(now - 3 * 3600 * 1000),
+      lastActivityAt: seventyMinAgo,
       currentActivityStatus: "active",
-      sessions: [{ loginAt: new Date(now - 2 * 3600 * 1000), logoutAt: null }],
+      sessions: [{ loginAt: new Date(now - 3 * 3600 * 1000), logoutAt: null }],
       idleLogs: [],
       activityStats: { mouseMoves: 0, clicks: 0, keyEvents: 0 },
       save: async function () {
@@ -153,41 +153,7 @@ describe("Attendance Activity API Route Handlers", () => {
 
     mock.method(Attendance, "findOne", async () => record);
 
-    // 1. 10 minutes no mouse move -> still "active", 0 deducted idle seconds
-    const res10 = await heartbeatPOST(
-      makeJsonRequest("http://localhost/api/attendance/heartbeat", "POST", {
-        employeeId: "EMP001",
-        hasActivity: false,
-        tabHidden: false,
-        lastActivityAtMs: tenMinAgo.getTime(),
-        activityCounts: { moves: 0, clicks: 0, keys: 0 },
-      }),
-    );
-    const json10 = await res10.json();
-    assert.equal(json10.success, true);
-    assert.equal(json10.data.currentActivityStatus, "active");
-    assert.equal(json10.data.deductedIdleSeconds, 0);
-    assert.equal(record.idleLogs.length, 0);
-
-    // 2. Tab switched (tabHidden: true) even with older timestamp -> stays "active", 0 deduction
-    record.lastActivityAt = seventyMinAgo;
-    const resTabSwitch = await heartbeatPOST(
-      makeJsonRequest("http://localhost/api/attendance/heartbeat", "POST", {
-        employeeId: "EMP001",
-        hasActivity: false,
-        tabHidden: true,
-        lastActivityAtMs: seventyMinAgo.getTime(),
-        activityCounts: { moves: 0, clicks: 0, keys: 0 },
-      }),
-    );
-    const jsonTabSwitch = await resTabSwitch.json();
-    assert.equal(jsonTabSwitch.success, true);
-    assert.equal(jsonTabSwitch.data.currentActivityStatus, "active");
-    assert.equal(jsonTabSwitch.data.deductedIdleSeconds, 0);
-    assert.equal(record.idleLogs.length, 0);
-
-    // 3. 70 minutes no mouse move on visible tab -> "stopped", opens idleLog, deducts ~70 min, notifies Admin & HR
-    record.lastActivityAt = seventyMinAgo;
+    // 1. 70 minutes no mouse move (< 120 min limit) -> still "active", 0 deducted idle seconds
     const res70 = await heartbeatPOST(
       makeJsonRequest("http://localhost/api/attendance/heartbeat", "POST", {
         employeeId: "EMP001",
@@ -199,10 +165,63 @@ describe("Attendance Activity API Route Handlers", () => {
     );
     const json70 = await res70.json();
     assert.equal(json70.success, true);
-    assert.equal(json70.data.currentActivityStatus, "stopped");
+    assert.equal(json70.data.currentActivityStatus, "active");
+    assert.equal(json70.data.deductedIdleSeconds, 0);
+    assert.equal(record.idleLogs.length, 0);
+
+    // 2. Tab switched (tabHidden: true) even with older timestamp -> stays "active", 0 deduction, sets isTabHidden
+    record.lastActivityAt = oneThirtyMinAgo;
+    const resTabSwitch = await heartbeatPOST(
+      makeJsonRequest("http://localhost/api/attendance/heartbeat", "POST", {
+        employeeId: "EMP001",
+        hasActivity: false,
+        tabHidden: true,
+        lastActivityAtMs: oneThirtyMinAgo.getTime(),
+        activityCounts: { moves: 0, clicks: 0, keys: 0 },
+      }),
+    );
+    const jsonTabSwitch = await resTabSwitch.json();
+    assert.equal(jsonTabSwitch.success, true);
+    assert.equal(jsonTabSwitch.data.currentActivityStatus, "active");
+    assert.equal(jsonTabSwitch.data.deductedIdleSeconds, 0);
+    assert.equal(record.isTabHidden, true);
+    assert.equal(record.idleLogs.length, 0);
+
+    // 2b. Switching back after background throttling (wasTabHidden=true, hasActivity=false, stale lastActivityAtMs) -> still 0 idle calculation!
+    record.lastActivityAt = oneThirtyMinAgo;
+    const resReturnFromTab = await heartbeatPOST(
+      makeJsonRequest("http://localhost/api/attendance/heartbeat", "POST", {
+        employeeId: "EMP001",
+        hasActivity: false,
+        tabHidden: false,
+        lastActivityAtMs: oneThirtyMinAgo.getTime(),
+        activityCounts: { moves: 0, clicks: 0, keys: 0 },
+      }),
+    );
+    const jsonReturnFromTab = await resReturnFromTab.json();
+    assert.equal(jsonReturnFromTab.success, true);
+    assert.equal(jsonReturnFromTab.data.currentActivityStatus, "active");
+    assert.equal(jsonReturnFromTab.data.deductedIdleSeconds, 0);
+    assert.equal(record.isTabHidden, false);
+    assert.equal(record.idleLogs.length, 0);
+
+    // 3. 130 minutes no mouse move on visible tab (>= 120 min) -> "stopped", opens idleLog, deducts ~130 min, notifies Admin & HR
+    record.lastActivityAt = oneThirtyMinAgo;
+    const res130 = await heartbeatPOST(
+      makeJsonRequest("http://localhost/api/attendance/heartbeat", "POST", {
+        employeeId: "EMP001",
+        hasActivity: false,
+        tabHidden: false,
+        lastActivityAtMs: oneThirtyMinAgo.getTime(),
+        activityCounts: { moves: 0, clicks: 0, keys: 0 },
+      }),
+    );
+    const json130 = await res130.json();
+    assert.equal(json130.success, true);
+    assert.equal(json130.data.currentActivityStatus, "stopped");
     assert.equal(record.idleLogs.length, 1);
     assert.equal(record.idleLogs[0].isActiveIdle, true);
-    assert.ok(json70.data.deductedIdleSeconds >= 4195);
+    assert.ok(json130.data.deductedIdleSeconds >= 7795);
     assert.equal(createdNotifications.length, 2); // u_admin and u_hr
     assert.deepEqual(
       createdNotifications.map((n) => n.recipientId).sort(),
@@ -255,13 +274,19 @@ describe("Attendance Activity API Route Handlers", () => {
     assert.equal(json.data.suspiciousJiggle, true);
   });
 
-  it("idle-reason saves employee reason and sends notifications to Admin and HR", async () => {
+  it("idle-reason saves reason, immediately adds time back to working hours, and notifies Admin and HR", async () => {
     const now = new Date();
     const record: any = {
       id: "EMP001-2026-12-09",
       employeeId: "EMP001",
       date: "2026-12-09",
-      sessions: [{ loginAt: new Date(now.getTime() - 3 * 3600 * 1000), logoutAt: null }],
+      sessions: [
+        {
+          loginAt: new Date(now.getTime() - 3 * 3600 * 1000),
+          logoutAt: now,
+          durationSeconds: 10800, // 3h gross
+        },
+      ],
       idleLogs: [
         {
           id: "IDL123",
@@ -296,10 +321,66 @@ describe("Attendance Activity API Route Handlers", () => {
     assert.equal(json.success, true);
     assert.equal(record.idleLogs[0].reason, "Client discussion on phone");
     assert.equal(record.idleLogs[0].category, "client_call");
+    assert.equal(record.idleLogs[0].deductedSeconds, 0);
+    assert.equal(record.idleLogs[0].reviewStatus, "approved_as_work");
+    assert.equal(json.data.netWorkingSeconds, 10800); // Restored immediately without Admin/HR approval
     assert.ok(record.idleLogs[0].submittedAt);
     assert.equal(createdNotifications.length, 2);
     assert.equal(createdNotifications[0].type, "IDLE_REASON_SUBMITTED");
+    assert.match(createdNotifications[0].message, /Client discussion on phone/);
+    assert.match(createdNotifications[0].message, /Total Working Hours/);
     assert.equal(createdActivities.length, 1);
+  });
+
+  it("idle-reason supports skipped=true without requiring reason text and keeps time deducted", async () => {
+    const now = new Date();
+    const record: any = {
+      id: "EMP001-2026-12-09",
+      employeeId: "EMP001",
+      date: "2026-12-09",
+      sessions: [
+        {
+          loginAt: new Date(now.getTime() - 4 * 3600 * 1000),
+          logoutAt: now,
+          durationSeconds: 14400, // 4h gross
+        },
+      ],
+      idleLogs: [
+        {
+          id: "IDL999",
+          startedAt: new Date(now.getTime() - 130 * 60 * 1000),
+          endedAt: now,
+          durationSeconds: 7800, // 2h 10m
+          deductedSeconds: 7800,
+          reason: "",
+          category: "other",
+          submittedAt: null,
+          reviewStatus: "pending",
+          isActiveIdle: false,
+        },
+      ],
+      save: async function () {
+        return this;
+      },
+    };
+    mock.method(Attendance, "findOne", async () => record);
+
+    const res = await idleReasonPOST(
+      makeJsonRequest("http://localhost/api/attendance/idle-reason", "POST", {
+        employeeId: "EMP001",
+        attendanceId: "EMP001-2026-12-09",
+        idleLogId: "IDL999",
+        skipped: true,
+      }),
+    );
+    const json = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(json.success, true);
+    assert.equal(record.idleLogs[0].reason, "Skipped by employee");
+    assert.equal(record.idleLogs[0].reviewStatus, "kept_deducted");
+    assert.equal(record.idleLogs[0].deductedSeconds, 7800);
+    assert.equal(json.data.netWorkingSeconds, 6600); // 14400 - 7800
+    assert.ok(record.idleLogs[0].submittedAt);
   });
 
   it("idle-review rejects non-Admin/HR with 403 and restores hours on approve_as_work", async () => {
@@ -399,15 +480,15 @@ describe("Attendance Activity API Route Handlers", () => {
     assert.equal(record.idleLogs[0].isActiveIdle, false);
   });
 
-  it("live-monitor syncs stale sessions >= 60m to stopped and returns review items", async () => {
+  it("live-monitor syncs stale sessions >= 120m to stopped and returns review items", async () => {
     const now = Date.now();
     const staleRecord: any = {
       id: "EMP001-2026-12-09",
       employeeId: "EMP001",
       date: "2026-12-09",
       firstLoginAt: new Date(now - 3 * 3600 * 1000),
-      lastActivityAt: new Date(now - 65 * 60 * 1000),
-      lastHeartbeatAt: new Date(now - 65 * 60 * 1000),
+      lastActivityAt: new Date(now - 125 * 60 * 1000),
+      lastHeartbeatAt: new Date(now - 125 * 60 * 1000),
       currentActivityStatus: "active",
       sessions: [{ loginAt: new Date(now - 3 * 3600 * 1000), logoutAt: null }],
       idleLogs: [],
@@ -426,10 +507,43 @@ describe("Attendance Activity API Route Handlers", () => {
     const json = await res.json();
     assert.equal(res.status, 200);
     assert.equal(json.success, true);
-    assert.equal(json.data.thresholdMinutes, 60);
+    assert.equal(json.data.thresholdMinutes, 120);
     assert.equal(json.data.liveRows.length, 1);
     assert.equal(json.data.liveRows[0].currentActivityStatus, "stopped");
     assert.equal(staleRecord.idleLogs.length, 1);
     assert.equal(json.data.idleReviewItems.length, 1);
+  });
+
+  it("live-monitor does NOT calculate idle time when employee tab is switched (isTabHidden=true)", async () => {
+    const now = Date.now();
+    const hiddenTabRecord: any = {
+      id: "EMP001-2026-12-09",
+      employeeId: "EMP001",
+      date: "2026-12-09",
+      firstLoginAt: new Date(now - 3 * 3600 * 1000),
+      lastActivityAt: new Date(now - 135 * 60 * 1000),
+      lastHeartbeatAt: new Date(now - 135 * 60 * 1000),
+      isTabHidden: true,
+      currentActivityStatus: "active",
+      sessions: [{ loginAt: new Date(now - 3 * 3600 * 1000), logoutAt: null }],
+      idleLogs: [],
+      activityStats: { mouseMoves: 20, clicks: 4, keyEvents: 15 },
+      save: async function () {
+        return this;
+      },
+    };
+
+    mock.method(Attendance, "find", (query: any) => {
+      if (query?.date) return Promise.resolve([hiddenTabRecord]);
+      return makeLeanQuery([]);
+    });
+
+    const res = await liveMonitorGET();
+    const json = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(json.data.liveRows[0].currentActivityStatus, "active");
+    assert.equal(json.data.liveRows[0].currentIdleSeconds, 0);
+    assert.equal(json.data.liveRows[0].deductedIdleSeconds, 0);
+    assert.equal(hiddenTabRecord.idleLogs.length, 0);
   });
 });

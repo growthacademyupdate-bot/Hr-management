@@ -42,7 +42,7 @@ export default function SettingsPage() {
     office_grace_period: "15",
     full_day_hours: "8",
     idle_monitoring_enabled: "true",
-    idle_threshold_minutes: "60",
+    idle_threshold_minutes: "120",
     annual_casual_leaves: "12",
     annual_sick_leaves: "12",
     auto_approve_leaves: "false",
@@ -337,7 +337,7 @@ export default function SettingsPage() {
                       <div>
                         <div className="text-sm font-medium">Enable Mouse &amp; Activity Idle Monitoring</div>
                         <div className="text-xs text-muted-foreground">
-                          Automatically pause/deduct working hours after {settings.idle_threshold_minutes || 60} min of inactivity and ask employee for reason.
+                          Automatically pause/deduct working hours after {settings.idle_threshold_minutes || 120} min of inactivity and ask employee for reason.
                         </div>
                       </div>
                       <Switch

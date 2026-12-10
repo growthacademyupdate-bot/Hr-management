@@ -101,12 +101,18 @@ export function ActivityStatusPill() {
   const countsRef = useRef({ moves: 0, clicks: 0, keys: 0 });
   const hasActivitySincePingRef = useRef(false);
   const lastStatusRef = useRef<ActivityStatus>("active");
+  const isMountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const storageKey = employeeId ? `wm_last_activity_${employeeId}_${getIstDateKey()}` : "";
+  const hiddenStorageKey = employeeId ? `wm_tab_hidden_${employeeId}_${getIstDateKey()}` : "";
 
   const sendHeartbeat = useCallback(
     async (forceHasActivity?: boolean) => {
-      if (!isEmployee || !employeeId) return;
+      if (!isEmployee || !employeeId || !isMountedRef.current) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (inFlightRef.current) return;
 
       const tabHidden =
         typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -116,10 +122,15 @@ export function ActivityStatusPill() {
       countsRef.current = { moves: 0, clicks: 0, keys: 0 };
       hasActivitySincePingRef.current = false;
 
+      inFlightRef.current = true;
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       try {
         const res = await fetch("/api/attendance/heartbeat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             employeeId,
             hasActivity,
@@ -129,31 +140,58 @@ export function ActivityStatusPill() {
             source: "web",
           }),
         });
-        const json = await res.json();
-        if (json?.success && json.data) {
+        if (!res.ok) return;
+        const json = await res.json().catch(() => null);
+        if (isMountedRef.current && json?.success && json.data) {
           const data = json.data as HeartbeatState;
           setState(data);
           lastStatusRef.current = data.currentActivityStatus;
         }
       } catch (err) {
-        console.error("Activity heartbeat error:", err);
+        // Restore unsent counters on transient network error; avoid noisy Next.js error overlay
+        countsRef.current.moves += counts.moves;
+        countsRef.current.clicks += counts.clicks;
+        countsRef.current.keys += counts.keys;
+        if (hasActivity) hasActivitySincePingRef.current = true;
+        if (err instanceof Error && err.name !== "AbortError") {
+          console.warn("Activity heartbeat skipped (transient network issue):", err.message);
+        }
+      } finally {
+        inFlightRef.current = false;
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
       }
     },
     [employeeId, isEmployee],
   );
 
   useEffect(() => {
+    isMountedRef.current = true;
     if (!isEmployee || !employeeId) return;
 
     try {
+      const now = Date.now();
       const saved = storageKey ? localStorage.getItem(storageKey) : null;
       if (saved) {
         const parsed = Number(saved);
-        if (!Number.isNaN(parsed) && parsed > 0 && parsed <= Date.now()) {
+        if (!Number.isNaN(parsed) && parsed > 0 && parsed <= now) {
           lastActivityAtRef.current = parsed;
         }
       } else if (storageKey) {
         localStorage.setItem(storageKey, String(lastActivityAtRef.current));
+      }
+
+      // If tab was hidden & discarded/reloaded by browser, exclude that hidden duration
+      const savedHidden = hiddenStorageKey ? localStorage.getItem(hiddenStorageKey) : null;
+      if (savedHidden) {
+        const hiddenAt = Number(savedHidden);
+        if (!Number.isNaN(hiddenAt) && hiddenAt > 0 && hiddenAt <= now) {
+          const hiddenDurationMs = Math.max(0, now - hiddenAt);
+          lastActivityAtRef.current = Math.min(now, lastActivityAtRef.current + hiddenDurationMs);
+          if (storageKey) localStorage.setItem(storageKey, String(lastActivityAtRef.current));
+        }
+        localStorage.removeItem(hiddenStorageKey);
       }
     } catch {
       // Ignore storage errors
@@ -182,7 +220,7 @@ export function ActivityStatusPill() {
         // Ignore storage errors
       }
 
-      // Immediately notify server when mouse moves after >= 60 min stopped so Reason Modal opens
+      // Immediately notify server when mouse moves after >= 120 min stopped so Reason Modal opens
       if (wasStopped) {
         lastStatusRef.current = "active";
         sendHeartbeat(true);
@@ -194,28 +232,83 @@ export function ActivityStatusPill() {
     const onKeyDown = () => recordActivity("key");
     const onWheel = () => recordActivity("move");
 
-    const onVisibilityChange = () => {
+    const flushTabHidden = () => {
       const now = Date.now();
-      if (document.visibilityState === "hidden") {
-        // Tab switched: pause idle clock while working in another tab
-        if (tabHiddenAtRef.current === null) {
-          tabHiddenAtRef.current = now;
+      if (tabHiddenAtRef.current === null) {
+        tabHiddenAtRef.current = now;
+        try {
+          if (hiddenStorageKey) localStorage.setItem(hiddenStorageKey, String(now));
+        } catch {
+          // Ignore storage errors
         }
-        sendHeartbeat(false);
-      } else {
-        // Returned to tab: do NOT count switched-tab time toward 60-min mouse inactivity
-        if (tabHiddenAtRef.current !== null && lastStatusRef.current !== "stopped") {
-          const hiddenDurationMs = Math.max(0, now - tabHiddenAtRef.current);
-          lastActivityAtRef.current = Math.min(now, lastActivityAtRef.current + hiddenDurationMs);
-          try {
-            if (storageKey) localStorage.setItem(storageKey, String(lastActivityAtRef.current));
-          } catch {
-            // Ignore storage errors
-          }
-        }
-        tabHiddenAtRef.current = null;
-        sendHeartbeat(true);
       }
+
+      const payload = JSON.stringify({
+        employeeId,
+        hasActivity: false,
+        tabHidden: true,
+        lastActivityAtMs: lastActivityAtRef.current,
+        activityCounts: { ...countsRef.current },
+        source: "web",
+      });
+
+      if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+        const blob = new Blob([payload], { type: "application/json" });
+        navigator.sendBeacon("/api/attendance/heartbeat", blob);
+      } else {
+        fetch("/api/attendance/heartbeat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          keepalive: true,
+          body: payload,
+        }).catch(() => {});
+      }
+    };
+
+    const restoreFromTabSwitch = () => {
+      const now = Date.now();
+      let hiddenAt = tabHiddenAtRef.current;
+      if (hiddenAt === null && hiddenStorageKey) {
+        try {
+          const savedHidden = localStorage.getItem(hiddenStorageKey);
+          if (savedHidden) {
+            const parsed = Number(savedHidden);
+            if (!Number.isNaN(parsed) && parsed > 0 && parsed <= now) hiddenAt = parsed;
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+
+      if (hiddenAt !== null && lastStatusRef.current !== "stopped") {
+        const hiddenDurationMs = Math.max(0, now - hiddenAt);
+        lastActivityAtRef.current = Math.min(now, lastActivityAtRef.current + hiddenDurationMs);
+        try {
+          if (storageKey) localStorage.setItem(storageKey, String(lastActivityAtRef.current));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+
+      tabHiddenAtRef.current = null;
+      try {
+        if (hiddenStorageKey) localStorage.removeItem(hiddenStorageKey);
+      } catch {
+        // Ignore storage errors
+      }
+      sendHeartbeat(true);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushTabHidden();
+      } else {
+        restoreFromTabSwitch();
+      }
+    };
+
+    const onOnline = () => {
+      sendHeartbeat();
     };
 
     window.addEventListener("mousemove", onMouseMove, { passive: true });
@@ -224,6 +317,8 @@ export function ActivityStatusPill() {
     window.addEventListener("touchstart", onMouseDown, { passive: true });
     window.addEventListener("keydown", onKeyDown, { passive: true });
     window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("online", onOnline);
+    window.addEventListener("pagehide", flushTabHidden);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     sendHeartbeat(false);
@@ -233,6 +328,8 @@ export function ActivityStatusPill() {
     }, DEFAULT_HEARTBEAT_INTERVAL_SECONDS * 1000);
 
     return () => {
+      isMountedRef.current = false;
+      abortControllerRef.current?.abort();
       clearInterval(interval);
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("pointermove", onMouseMove);
@@ -240,9 +337,11 @@ export function ActivityStatusPill() {
       window.removeEventListener("touchstart", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("pagehide", flushTabHidden);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [employeeId, isEmployee, sendHeartbeat, storageKey]);
+  }, [employeeId, hiddenStorageKey, isEmployee, sendHeartbeat, storageKey]);
 
   const handleModeSwitch = async (mode: "active" | "meeting" | "break") => {
     if (!employeeId || switchingMode) return;
@@ -287,11 +386,10 @@ export function ActivityStatusPill() {
     }
   };
 
-  const handleSubmitReason = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!state.pendingReasonLog || !employeeId) return;
-    if (!reason.trim()) {
-      toast.error("Please enter a reason for the inactive period.");
+  const submitIdleResponse = async (isSkipped: boolean) => {
+    if (!state.pendingReasonLog || !employeeId || submittingReason) return;
+    if (!isSkipped && !reason.trim()) {
+      toast.error("Enter a reason to add time back, or click Skip.");
       return;
     }
 
@@ -305,27 +403,41 @@ export function ActivityStatusPill() {
           attendanceId: state.attendanceId,
           idleLogId: state.pendingReasonLog.id,
           category,
-          reason: reason.trim(),
+          reason: isSkipped ? "" : reason.trim(),
+          skipped: isSkipped,
         }),
       });
       const json = await res.json();
-      if (!json?.success) throw new Error(json?.error || "Failed to submit reason");
+      if (!json?.success) throw new Error(json?.error || "Failed to update idle log");
 
-      toast.success("Reason submitted and sent to Admin & HR.");
+      toast.success(
+        isSkipped
+          ? "Skipped — idle period remains deducted."
+          : "Reason submitted! Time added back to your working hours and sent to Admin & HR.",
+      );
       setReason("");
       setCategory("other");
       await sendHeartbeat(true);
       await api.refreshDB(true);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Could not submit reason");
+      toast.error(err instanceof Error ? err.message : "Could not submit response");
     } finally {
       setSubmittingReason(false);
     }
   };
 
+  const handleSubmitReason = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitIdleResponse(false);
+  };
+
+  const handleSkipReason = async () => {
+    await submitIdleResponse(true);
+  };
+
   if (!isEmployee) return null;
 
-  // Never show an "idle" status until >= 60 min threshold is exceeded
+  // Never show an "idle" status until >= 120 min threshold is exceeded
   const statusConfig: Record<
     ActivityStatus,
     { label: string; dotClass: string; badgeClass: string }
@@ -440,25 +552,28 @@ export function ActivityStatusPill() {
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* Mandatory 60-Min Reason Window when employee returns after >= threshold mouse inactivity */}
-      <Dialog open={Boolean(state.pendingReasonLog)} onOpenChange={() => {}}>
-        <DialogContent
-          className="sm:max-w-lg [&>button]:hidden"
-          onInteractOutside={(e) => e.preventDefault()}
-          onEscapeKeyDown={(e) => e.preventDefault()}
-        >
+      {/* Optional 120-Min Reason Window when employee returns after >= threshold mouse inactivity */}
+      <Dialog
+        open={Boolean(state.pendingReasonLog)}
+        onOpenChange={(open) => {
+          if (!open && state.pendingReasonLog && !submittingReason) {
+            handleSkipReason();
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
               <AlertTriangle className="h-5 w-5" />
-              Inactivity Detected — Reason Required
+              Inactivity Detected
             </DialogTitle>
             <DialogDescription>
               No mouse movement was detected for{" "}
               <strong className="text-foreground">
                 {formatShortDuration(state.pendingReasonLog?.durationSeconds)}
               </strong>{" "}
-              (exceeded {state.thresholdMinutes} min limit). This duration has been deducted from
-              your working hours and will be sent to Admin &amp; HR.
+              (exceeded {state.thresholdMinutes} min limit). Enter a reason (optional) to add this
+              time back into your total working hours, or click <strong>Skip</strong>.
             </DialogDescription>
           </DialogHeader>
 
@@ -475,9 +590,9 @@ export function ActivityStatusPill() {
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Deducted From Working Hours:</span>
-                  <span className="font-bold text-red-600 dark:text-red-400 font-mono">
-                    -{formatShortDuration(state.pendingReasonLog.deductedSeconds)}
+                  <span className="text-muted-foreground">Time Added Back on Submit:</span>
+                  <span className="font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+                    +{formatShortDuration(state.pendingReasonLog.durationSeconds)}
                   </span>
                 </div>
               </div>
@@ -504,19 +619,27 @@ export function ActivityStatusPill() {
 
               <div className="space-y-2">
                 <label htmlFor="idle-reason-input" className="text-xs font-medium">
-                  Reason for not working <span className="text-destructive">*</span>
+                  Reason for not working <span className="text-muted-foreground">(Optional)</span>
                 </label>
                 <Textarea
                   id="idle-reason-input"
                   rows={3}
-                  placeholder="Explain why you were away or inactive (e.g., Client discussion, power cut, lunch break)..."
+                  placeholder="Optional: explain why you were away or inactive (e.g., Client discussion, power cut, lunch break)..."
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  required
                 />
               </div>
 
-              <DialogFooter>
+              <DialogFooter className="gap-2 sm:justify-between">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={submittingReason}
+                  onClick={handleSkipReason}
+                  className="w-full sm:w-auto"
+                >
+                  Skip
+                </Button>
                 <Button type="submit" disabled={submittingReason} className="w-full sm:w-auto">
                   {submittingReason ? (
                     <>
@@ -526,7 +649,7 @@ export function ActivityStatusPill() {
                   ) : (
                     <>
                       <Send className="mr-2 h-4 w-4" />
-                      Submit Reason to Admin &amp; HR
+                      Submit Reason &amp; Add to Working Hours
                     </>
                   )}
                 </Button>
