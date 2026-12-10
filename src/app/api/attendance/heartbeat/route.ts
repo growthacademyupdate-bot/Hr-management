@@ -158,14 +158,25 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    const wasTabHidden = Boolean(rec.isTabHidden);
+
     if (monitoringEnabled) {
       if (tabHidden) {
-        // Tab was switched — do NOT start idle state or count switched-tab time against mouse inactivity
+        // Tab was switched — persist isTabHidden so throttled/discarded background tabs never count idle time
+        rec.isTabHidden = true;
+        if (!openIdleLog) {
+          rec.lastActivityAt = now;
+          rec.currentActivityStatus = "active";
+        }
+      } else if (wasTabHidden) {
+        // Returning from a switched tab: do NOT calculate idle time for the period spent in another tab
+        rec.isTabHidden = false;
         if (!openIdleLog) {
           rec.lastActivityAt = now;
           rec.currentActivityStatus = "active";
         }
       } else if (hasActivity) {
+        rec.isTabHidden = false;
         if (openIdleLog) {
           const startedMs = new Date(openIdleLog.startedAt).getTime();
           const dur = Math.max(0, Math.floor((nowMs - startedMs) / 1000));
@@ -194,7 +205,8 @@ export async function POST(req: NextRequest) {
         rec.lastActivityAt = now;
         rec.currentActivityStatus = "active";
       } else {
-        // Count ONLY if mouse hasn't moved for 60 min (thresholdSeconds)
+        rec.isTabHidden = false;
+        // Count ONLY if mouse hasn't moved on the active tab for thresholdMinutes (default 120 min)
         if (gapSeconds >= thresholdSeconds) {
           rec.currentActivityStatus = "stopped";
           if (!openIdleLog) {
@@ -246,7 +258,7 @@ export async function POST(req: NextRequest) {
             openIdleLog.deductedSeconds = openIdleLog.reviewStatus === "approved_as_work" ? 0 : dur;
           }
         } else {
-          // Never show "idle" before 60 min threshold is exceeded
+          // Never show "idle" before 120 min threshold is exceeded
           rec.currentActivityStatus = "active";
         }
       }
@@ -269,7 +281,7 @@ export async function POST(req: NextRequest) {
       ) || null;
 
     const currentIdleSeconds =
-      !monitoringEnabled || hasActivity || tabHidden || gapSeconds < thresholdSeconds
+      !monitoringEnabled || hasActivity || tabHidden || wasTabHidden || gapSeconds < thresholdSeconds
         ? 0
         : openIdleLog
           ? Math.max(0, Math.floor((nowMs - new Date(openIdleLog.startedAt).getTime()) / 1000))

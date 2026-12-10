@@ -11,16 +11,28 @@ export async function POST(req: NextRequest) {
   try {
     await connectDB();
     const body = await req.json().catch(() => ({}));
-    const { employeeId, attendanceId, idleLogId, category = "other", reason } = body as {
+    const {
+      employeeId,
+      attendanceId,
+      idleLogId,
+      category = "other",
+      reason = "",
+      skipped = false,
+    } = body as {
       employeeId?: string;
       attendanceId?: string;
       idleLogId?: string;
       category?: string;
       reason?: string;
+      skipped?: boolean;
     };
 
-    if (!employeeId || !idleLogId || !reason?.trim()) {
-      return handleApiError(new Error("employeeId, idleLogId, and reason are required"), 400);
+    if (!employeeId || !idleLogId) {
+      return handleApiError(new Error("employeeId and idleLogId are required"), 400);
+    }
+
+    if (!skipped && !reason?.trim()) {
+      return handleApiError(new Error("reason is required unless skipped"), 400);
     }
 
     const query = attendanceId ? { id: attendanceId, employeeId } : { employeeId, "idleLogs.id": idleLogId };
@@ -35,14 +47,24 @@ export async function POST(req: NextRequest) {
     }
 
     const now = new Date();
-    log.reason = reason.trim();
-    log.category = category || "other";
+    const isSkipped = Boolean(skipped);
+    log.reason = isSkipped ? "Skipped by employee" : reason.trim();
+    log.category = isSkipped ? "other" : category || "other";
     log.submittedAt = now;
     if (!log.endedAt) {
       log.endedAt = now;
       log.durationSeconds = Math.max(0, Math.floor((now.getTime() - new Date(log.startedAt).getTime()) / 1000));
-      log.deductedSeconds = log.reviewStatus === "approved_as_work" ? 0 : log.durationSeconds;
       log.isActiveIdle = false;
+    }
+
+    if (isSkipped) {
+      // Skipped without reason -> keep idle duration deducted from working hours
+      log.deductedSeconds = log.durationSeconds || 0;
+      log.reviewStatus = "kept_deducted";
+    } else {
+      // Reason submitted -> immediately add idle time back to working hours (no HR/Admin approval wait)
+      log.deductedSeconds = 0;
+      log.reviewStatus = "approved_as_work";
     }
 
     const totals = recalculateAttendanceTotals(rec, now);
@@ -61,6 +83,7 @@ export async function POST(req: NextRequest) {
 
     const rangeLabel = `${fmtTime(log.startedAt)} - ${fmtTime(log.endedAt)}`;
     const durationLabel = formatShortDuration(log.durationSeconds);
+    const totalWorkingLabel = formatShortDuration(totals.netWorkingSeconds);
 
     const recipients = ["u_admin", "u_hr"];
     await Notification.insertMany(
@@ -70,8 +93,10 @@ export async function POST(req: NextRequest) {
         recipientRole: rid === "u_admin" ? "admin" : "hr",
         senderId: employeeId,
         senderRole: "employee",
-        title: `Idle Time Reason: ${empName}`,
-        message: `${empName} was inactive (${rangeLabel}, ${durationLabel} deducted). Reason: "${log.reason}"`,
+        title: isSkipped ? `Idle Time Skipped: ${empName}` : `Idle Reason: ${empName}`,
+        message: isSkipped
+          ? `${empName} skipped entering a reason for ${durationLabel} (${rangeLabel}); time stays deducted. • Total Working Hours: ${totalWorkingLabel}`
+          : `${empName} submitted reason for ${durationLabel} (${rangeLabel}): "${log.reason}" • Total Working Hours: ${totalWorkingLabel}`,
         type: "IDLE_REASON_SUBMITTED",
         module: "ATTENDANCE",
         referenceId: rec.id,
@@ -81,8 +106,10 @@ export async function POST(req: NextRequest) {
           idleLogId: log.id,
           employeeId,
           durationSeconds: log.durationSeconds,
+          netWorkingSeconds: totals.netWorkingSeconds,
           category: log.category,
           reason: log.reason,
+          skipped: isSkipped,
         },
       })),
     );
@@ -95,7 +122,9 @@ export async function POST(req: NextRequest) {
       type: "IDLE_REASON_SUBMITTED",
       module: "ATTENDANCE",
       referenceId: rec.id,
-      label: `Submitted idle reason (${rangeLabel}, ${durationLabel}): ${log.reason}`,
+      label: isSkipped
+        ? `Skipped idle reason (${rangeLabel}, ${durationLabel} deducted)`
+        : `Submitted idle reason (${rangeLabel}, ${durationLabel}): ${log.reason}`,
       time: now.toISOString(),
     });
 

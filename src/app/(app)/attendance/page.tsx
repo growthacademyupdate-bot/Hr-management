@@ -143,7 +143,7 @@ export default function AttendancePage() {
     idleReviewItems: any[];
   }>({
     monitoringEnabled: true,
-    thresholdMinutes: 60,
+    thresholdMinutes: 120,
     liveRows: [],
     idleReviewItems: [],
   });
@@ -433,7 +433,7 @@ export default function AttendancePage() {
                   >
                     Net Working Hours
                   </SortableHeader>
-                  <TableHead>Idle Cut</TableHead>
+                  <TableHead>Idle Time &amp; Reason</TableHead>
                   <SortableHeader
                     field="status"
                     currentSortField={sortField}
@@ -524,16 +524,40 @@ export default function AttendancePage() {
                           </div>
                         </TableCell>
                         <TableCell>
-                          {idleSecs > 0 ? (
-                            <Badge
-                              variant="outline"
-                              className="font-mono border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
-                            >
-                              -{formatShortDuration(idleSecs)}
-                            </Badge>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">0m</span>
-                          )}
+                          <div className="space-y-1 max-w-[240px]">
+                            {idleSecs > 0 && (
+                              <Badge
+                                variant="outline"
+                                className="font-mono border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
+                              >
+                                -{formatShortDuration(idleSecs)}
+                              </Badge>
+                            )}
+                            {Array.isArray(record.idleLogs) &&
+                            record.idleLogs.some((l: any) => l.submittedAt || l.durationSeconds > 0) ? (
+                              <div className="space-y-1">
+                                {record.idleLogs
+                                  .filter((l: any) => l.submittedAt || l.durationSeconds > 0)
+                                  .map((l: any) => (
+                                    <div key={l.id} className="text-[11px] leading-snug">
+                                      <span className="font-mono font-semibold text-foreground">
+                                        {formatShortDuration(l.durationSeconds)}
+                                      </span>
+                                      {l.reason ? (
+                                        <span className="text-muted-foreground">
+                                          {" "}
+                                          — &ldquo;{l.reason}&rdquo;
+                                        </span>
+                                      ) : (
+                                        <span className="text-amber-600 italic"> (Reason pending)</span>
+                                      )}
+                                    </div>
+                                  ))}
+                              </div>
+                            ) : idleSecs === 0 ? (
+                              <span className="text-xs text-muted-foreground">0m</span>
+                            ) : null}
+                          </div>
                         </TableCell>
                         <TableCell>
                           <StatusBadge status={displayStatus} />
@@ -686,7 +710,7 @@ export default function AttendancePage() {
                         <TableHead>Last Mouse/Key Input</TableHead>
                         <TableHead>Activity Signals</TableHead>
                         <TableHead>Gross</TableHead>
-                        <TableHead>Idle Cut</TableHead>
+                        <TableHead>Idle Time &amp; Reason</TableHead>
                         <TableHead>Net Working</TableHead>
                         <TableHead>Productivity</TableHead>
                       </TableRow>
@@ -769,10 +793,11 @@ export default function AttendancePage() {
           <TabsContent value="idle-reviews">
             <Card className="border-0 shadow-sm overflow-hidden">
               <CardHeader className="border-b bg-muted/20 py-3">
-                <CardTitle className="text-base">Employee Idle Reasons &amp; Approvals</CardTitle>
+                <CardTitle className="text-base">Employee Idle Reasons &amp; Working Hours</CardTitle>
                 <CardDescription>
-                  Review periods where activity stopped (&ge; {monitorData.thresholdMinutes} min).
-                  Approve valid work reasons (e.g. client meetings) to restore deducted working hours.
+                  Once an employee submits their reason, the idle duration is immediately added back
+                  into their total working hours (no Admin/HR approval needed). Both their idle time,
+                  message, and total working hours are shown below.
                 </CardDescription>
               </CardHeader>
               <CardContent className="p-0">
@@ -782,17 +807,18 @@ export default function AttendancePage() {
                       <TableRow>
                         <TableHead>Employee</TableHead>
                         <TableHead>Date &amp; Window</TableHead>
-                        <TableHead>Duration</TableHead>
-                        <TableHead>Category &amp; Employee Reason</TableHead>
+                        <TableHead>Idle Duration</TableHead>
+                        <TableHead>Total Working</TableHead>
+                        <TableHead>Category &amp; Employee Message</TableHead>
                         <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Admin / HR Action</TableHead>
+                        <TableHead className="text-right">Optional Override</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {monitorData.idleReviewItems.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={6} className="h-28 text-center text-muted-foreground">
-                            No idle reason entries to review yet.
+                          <TableCell colSpan={7} className="h-28 text-center text-muted-foreground">
+                            No idle reason entries to display yet.
                           </TableCell>
                         </TableRow>
                       ) : (
@@ -824,9 +850,14 @@ export default function AttendancePage() {
                             <TableCell>
                               <Badge
                                 variant="outline"
-                                className="font-mono border-red-500/30 bg-red-500/10 text-red-600"
+                                className="font-mono border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
                               >
                                 {formatShortDuration(item.durationSeconds)}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="secondary" className="font-mono">
+                                {formatShortDuration(item.netWorkingSeconds)}
                               </Badge>
                             </TableCell>
                             <TableCell className="max-w-xs">
@@ -845,12 +876,14 @@ export default function AttendancePage() {
                             </TableCell>
                             <TableCell>
                               {item.reviewStatus === "approved_as_work" ? (
-                                <Badge className="bg-emerald-600 text-white">Approved as Work</Badge>
+                                <Badge className="bg-emerald-600 text-white">
+                                  Included in Hours
+                                </Badge>
                               ) : item.reviewStatus === "kept_deducted" ? (
                                 <Badge variant="destructive">Kept Deducted</Badge>
                               ) : (
                                 <Badge variant="outline" className="border-amber-500/40 text-amber-600">
-                                  Pending Review
+                                  Pending Reason
                                 </Badge>
                               )}
                             </TableCell>
@@ -1041,7 +1074,7 @@ export default function AttendancePage() {
                             </Badge>
                             {log.reviewStatus === "approved_as_work" ? (
                               <Badge className="bg-emerald-600 text-white text-[10px]">
-                                Approved Work
+                                Included in Hours
                               </Badge>
                             ) : log.reviewStatus === "kept_deducted" ? (
                               <Badge variant="destructive" className="text-[10px]">

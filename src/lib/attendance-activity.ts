@@ -10,7 +10,7 @@ export type IdleReasonCategory =
 
 export type IdleReviewStatus = "pending" | "approved_as_work" | "kept_deducted";
 
-export const DEFAULT_IDLE_THRESHOLD_MINUTES = 60;
+export const DEFAULT_IDLE_THRESHOLD_MINUTES = 120;
 export const DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 30;
 
 export function getIstDateKey(date: Date = new Date()): string {

@@ -50,11 +50,15 @@ export async function GET() {
         : rec.firstLoginAt
           ? new Date(rec.firstLoginAt).getTime()
           : nowMs;
-      const idleSec = hasOpenSession ? Math.max(0, Math.floor((nowMs - refActivityMs) / 1000)) : 0;
+      const idleSec =
+        hasOpenSession && !rec.isTabHidden
+          ? Math.max(0, Math.floor((nowMs - refActivityMs) / 1000))
+          : 0;
 
       if (
         monitoringEnabled &&
         hasOpenSession &&
+        !rec.isTabHidden &&
         rec.currentActivityStatus !== "meeting" &&
         rec.currentActivityStatus !== "break"
       ) {
@@ -122,6 +126,7 @@ export async function GET() {
     const idleReviewItems: any[] = [];
     for (const rec of allRecentRecords as any[]) {
       const emp = employeeMap.get(rec.employeeId);
+      const recTotals = recalculateAttendanceTotals({ ...rec }, now);
       for (const log of rec.idleLogs || []) {
         if (log.durationSeconds < thresholdSeconds && log.category !== "break" && !log.submittedAt) {
           continue;
@@ -133,6 +138,8 @@ export async function GET() {
           employeeName: emp?.name || rec.employeeId,
           department: emp?.department || "",
           avatar: emp?.avatar || "",
+          netWorkingSeconds: recTotals.netWorkingSeconds,
+          grossWorkingSeconds: recTotals.grossSeconds,
           ...log,
         });
       }
