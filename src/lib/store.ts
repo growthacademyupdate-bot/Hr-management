@@ -17,10 +17,11 @@ import {
   submitDailyTraining, getDailyTrainingToday, getDailyTrainings, getDailyTrainingById, validateSalesLogoutStatus
 } from "@/app/actions";
 import type { PaymentReceiptRecord } from "@/lib/payment-receipt";
+import { getAutoLogoutCutoff, getIstDateKey } from "@/lib/attendance-activity";
 
 export type Role = "admin" | "hr" | "employee";
 export interface User {
-  id: string; username: string; password?: string; role: Role; jobRole?: string; name: string; email: string; avatar?: string; employeeId?: string; loginDate?: string;
+  id: string; username: string; password?: string; role: Role; jobRole?: string; name: string; email: string; avatar?: string; employeeId?: string; loginDate?: string; loginAtMs?: number;
 }
 export interface Employee {
   id: string; name: string; email: string; mobile: string; department: string; designation: string; jobRole?: string; joiningDate: string; salary: number; status: string; avatar?: string; password?: string; emergencyContact?: string; documents?: any; gstin?: string; address?: string; state?: string; notes?: string; totalAdvanceTaken?: number; activeAdvanceBalance?: number; clearedAdvance?: number;
@@ -613,8 +614,23 @@ export function getCurrentUser(): User | null {
       localStorage.removeItem(AUTH_KEY);
       return null;
     }
+    // Automatically expire employee session after 6:30 PM IST if logged in before 6:30 PM
+    if (user.role === "employee" && typeof user.loginAtMs === "number") {
+      const loginDateIst = getIstDateKey(new Date(user.loginAtMs));
+      const cutoffMs = getAutoLogoutCutoff(loginDateIst).getTime();
+      if (user.loginAtMs < cutoffMs && Date.now() >= cutoffMs) {
+        localStorage.removeItem(AUTH_KEY);
+        return null;
+      }
+    }
     return user;
   } catch { return null; }
+}
+
+export function clearClientSession() {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(AUTH_KEY);
+  window.dispatchEvent(new Event("ems_auth_change"));
 }
 
 export function logout() {

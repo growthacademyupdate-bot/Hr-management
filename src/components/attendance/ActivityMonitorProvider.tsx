@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useAuth, api } from "@/lib/store";
+import { useRouter } from "next/navigation";
+import { useAuth, api, clearClientSession } from "@/lib/store";
 import {
   DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
   DEFAULT_IDLE_THRESHOLD_MINUTES,
   formatShortDuration,
+  getAutoLogoutCutoff,
   getIstDateKey,
   type ActivityStatus,
   type IdleReasonCategory,
@@ -51,6 +53,7 @@ interface HeartbeatState {
   deductedIdleSeconds: number;
   netWorkingSeconds: number;
   activityModeNote?: string;
+  autoLoggedOut?: boolean;
   pendingReasonLog: PendingReasonLog | null;
 }
 
@@ -76,7 +79,9 @@ function formatTimeRange(startIso: string, endIso: string | null): string {
 
 export function ActivityStatusPill() {
   const user = useAuth();
+  const router = useRouter();
   const employeeId = user?.employeeId || user?.id;
+  const loginAtMs = user?.loginAtMs;
   const isEmployee = user?.role === "employee" && Boolean(employeeId);
 
   const [state, setState] = useState<HeartbeatState>({
@@ -144,6 +149,12 @@ export function ActivityStatusPill() {
         const json = await res.json().catch(() => null);
         if (isMountedRef.current && json?.success && json.data) {
           const data = json.data as HeartbeatState;
+          if (data.autoLoggedOut) {
+            clearClientSession();
+            toast.info("You were automatically logged out at 6:30 PM.");
+            router.push("/");
+            return;
+          }
           setState(data);
           lastStatusRef.current = data.currentActivityStatus;
         }
@@ -163,7 +174,7 @@ export function ActivityStatusPill() {
         }
       }
     },
-    [employeeId, isEmployee],
+    [employeeId, isEmployee, router],
   );
 
   useEffect(() => {
@@ -324,6 +335,14 @@ export function ActivityStatusPill() {
     sendHeartbeat(false);
 
     const interval = setInterval(() => {
+      if (typeof loginAtMs === "number") {
+        const loginDateIst = getIstDateKey(new Date(loginAtMs));
+        const cutoffMs = getAutoLogoutCutoff(loginDateIst).getTime();
+        if (loginAtMs < cutoffMs && Date.now() >= cutoffMs) {
+          sendHeartbeat();
+          return;
+        }
+      }
       sendHeartbeat();
     }, DEFAULT_HEARTBEAT_INTERVAL_SECONDS * 1000);
 
@@ -341,7 +360,7 @@ export function ActivityStatusPill() {
       window.removeEventListener("pagehide", flushTabHidden);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [employeeId, hiddenStorageKey, isEmployee, sendHeartbeat, storageKey]);
+  }, [employeeId, hiddenStorageKey, isEmployee, loginAtMs, sendHeartbeat, storageKey]);
 
   const handleModeSwitch = async (mode: "active" | "meeting" | "break") => {
     if (!employeeId || switchingMode) return;

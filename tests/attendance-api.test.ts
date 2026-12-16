@@ -90,6 +90,11 @@ describe("Attendance Activity API Route Handlers", () => {
   let createdActivities: any[] = [];
 
   beforeEach(() => {
+    // Anchor wall clock to 15:00 IST so daytime heartbeat tests stay before the 18:30 IST auto-logout cutoff
+    mock.timers.enable({
+      apis: ["Date"],
+      now: new Date("2026-12-16T09:30:00.000Z").getTime(),
+    });
     savedRecords = [];
     createdNotifications = [];
     createdActivities = [];
@@ -120,6 +125,7 @@ describe("Attendance Activity API Route Handlers", () => {
   });
 
   afterEach(() => {
+    mock.timers.reset();
     mock.restoreAll();
   });
 
@@ -545,5 +551,42 @@ describe("Attendance Activity API Route Handlers", () => {
     assert.equal(json.data.liveRows[0].currentIdleSeconds, 0);
     assert.equal(json.data.liveRows[0].deductedIdleSeconds, 0);
     assert.equal(hiddenTabRecord.idleLogs.length, 0);
+  });
+
+  it("heartbeat automatically logs out pre-6:30 PM open sessions once 6:30 PM IST passes", async () => {
+    mock.timers.setTime(new Date("2026-12-16T13:05:00.000Z").getTime()); // 18:35 IST
+
+    const record: any = {
+      id: "EMP001-2026-12-16",
+      employeeId: "EMP001",
+      date: "2026-12-16",
+      firstLoginAt: new Date("2026-12-16T04:00:00.000Z"), // 09:30 IST
+      lastActivityAt: new Date("2026-12-16T12:55:00.000Z"),
+      currentActivityStatus: "active",
+      status: "Present",
+      sessions: [{ loginAt: new Date("2026-12-16T04:00:00.000Z"), logoutAt: null }],
+      idleLogs: [],
+      save: async function () {
+        return this;
+      },
+    };
+    mock.method(Attendance, "findOne", async () => record);
+
+    const res = await heartbeatPOST(
+      makeJsonRequest("http://localhost/api/attendance/heartbeat", "POST", {
+        employeeId: "EMP001",
+        hasActivity: true,
+        tabHidden: false,
+      }),
+    );
+    const json = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(json.success, true);
+    assert.equal(json.data.autoLoggedOut, true);
+    assert.equal(json.data.currentActivityStatus, "offline");
+    assert.equal(record.status, "Forgot Logout");
+    assert.equal(record.isForgotLogout, true);
+    assert.equal(new Date(record.lastLogoutAt).toISOString(), "2026-12-16T13:00:00.000Z"); // 18:30 IST
+    assert.equal(createdActivities.length, 1);
   });
 });
