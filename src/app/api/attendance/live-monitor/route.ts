@@ -6,6 +6,7 @@ import { Employee } from "@/models/Employee";
 import { Setting } from "@/models/Setting";
 import {
   DEFAULT_IDLE_THRESHOLD_MINUTES,
+  applyAutoLogoutAtCutoff,
   getIstDateKey,
   recalculateAttendanceTotals,
 } from "@/lib/attendance-activity";
@@ -44,6 +45,11 @@ export async function GET() {
     const liveRows: any[] = [];
 
     for (const rec of todayRecords) {
+      if (applyAutoLogoutAtCutoff(rec, today, now)) {
+        if (typeof rec.markModified === "function") rec.markModified("idleLogs");
+        await rec.save();
+      }
+
       const hasOpenSession = (rec.sessions || []).some((s: any) => !s.logoutAt);
       const refActivityMs = rec.lastActivityAt
         ? new Date(rec.lastActivityAt).getTime()
@@ -83,6 +89,7 @@ export async function GET() {
             openIdle.durationSeconds = dur;
             openIdle.deductedSeconds = openIdle.reviewStatus === "approved_as_work" ? 0 : dur;
           }
+          if (typeof rec.markModified === "function") rec.markModified("idleLogs");
           await rec.save();
         } else if (rec.currentActivityStatus === "idle") {
           rec.currentActivityStatus = "active";

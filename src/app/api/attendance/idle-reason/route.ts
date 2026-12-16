@@ -68,6 +68,7 @@ export async function POST(req: NextRequest) {
     }
 
     const totals = recalculateAttendanceTotals(rec, now);
+    if (typeof rec.markModified === "function") rec.markModified("idleLogs");
     await rec.save();
 
     const emp = (await Employee.findOne({ id: employeeId }, { name: 1 }).lean()) as { name?: string } | null;

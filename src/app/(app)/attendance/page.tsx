@@ -143,7 +143,7 @@ export default function AttendancePage() {
     idleReviewItems: any[];
   }>({
     monitoringEnabled: true,
-    thresholdMinutes: 120,
+    thresholdMinutes: 60,
     liveRows: [],
     idleReviewItems: [],
   });
@@ -223,6 +223,18 @@ export default function AttendancePage() {
           ? "Approved as work — deducted time restored to working hours."
           : "Deduction confirmed — idle time kept subtracted.",
       );
+      setMonitorData((prev) => ({
+        ...prev,
+        idleReviewItems: prev.idleReviewItems.map((item) =>
+          item.id === idleLogId
+            ? {
+                ...item,
+                reviewStatus: action,
+                deductedSeconds: action === "approve_as_work" ? 0 : item.durationSeconds,
+              }
+            : item,
+        ),
+      }));
       await fetchLiveMonitor();
       await api.refreshDB(true);
     } catch (err: any) {
@@ -881,6 +893,10 @@ export default function AttendancePage() {
                                 </Badge>
                               ) : item.reviewStatus === "kept_deducted" ? (
                                 <Badge variant="destructive">Kept Deducted</Badge>
+                              ) : item.submittedAt ? (
+                                <Badge variant="outline" className="border-blue-500/40 text-blue-600">
+                                  Reason Submitted
+                                </Badge>
                               ) : (
                                 <Badge variant="outline" className="border-amber-500/40 text-amber-600">
                                   Pending Reason
@@ -888,42 +904,46 @@ export default function AttendancePage() {
                               )}
                             </TableCell>
                             <TableCell className="text-right">
-                              <div className="flex items-center justify-end gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={
-                                    reviewingId === item.id ||
-                                    item.reviewStatus === "approved_as_work"
-                                  }
-                                  onClick={() =>
-                                    handleIdleReview(
-                                      item.attendanceId,
-                                      item.id,
-                                      "approve_as_work",
-                                    )
-                                  }
-                                  className="text-emerald-600 border-emerald-500/40 hover:bg-emerald-50"
-                                >
-                                  <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
-                                  Approve Work
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={
-                                    reviewingId === item.id ||
-                                    item.reviewStatus === "kept_deducted"
-                                  }
-                                  onClick={() =>
-                                    handleIdleReview(item.attendanceId, item.id, "keep_deducted")
-                                  }
-                                  className="text-red-600 border-red-500/40 hover:bg-red-50"
-                                >
-                                  <XCircle className="mr-1 h-3.5 w-3.5" />
-                                  Keep Cut
-                                </Button>
-                              </div>
+                              {item.reviewStatus === "approved_as_work" ? (
+                                <span className="text-xs font-medium text-emerald-600">
+                                  Approved
+                                </span>
+                              ) : item.reviewStatus === "kept_deducted" ? (
+                                <span className="text-xs font-medium text-red-600">
+                                  Kept Deducted
+                                </span>
+                              ) : (
+                                <div className="flex items-center justify-end gap-2">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={reviewingId === item.id}
+                                    onClick={() =>
+                                      handleIdleReview(
+                                        item.attendanceId,
+                                        item.id,
+                                        "approve_as_work",
+                                      )
+                                    }
+                                    className="text-emerald-600 border-emerald-500/40 hover:bg-emerald-50"
+                                  >
+                                    <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                                    Approve Work
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={reviewingId === item.id}
+                                    onClick={() =>
+                                      handleIdleReview(item.attendanceId, item.id, "keep_deducted")
+                                    }
+                                    className="text-red-600 border-red-500/40 hover:bg-red-50"
+                                  >
+                                    <XCircle className="mr-1 h-3.5 w-3.5" />
+                                    Keep Cut
+                                  </Button>
+                                </div>
+                              )}
                             </TableCell>
                           </TableRow>
                         ))

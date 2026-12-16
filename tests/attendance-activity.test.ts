@@ -18,20 +18,25 @@ registerHooks({
 });
 
 const {
+  AUTO_LOGOUT_TIME_IST,
   DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
   DEFAULT_IDLE_THRESHOLD_MINUTES,
+  applyAutoLogoutAtCutoff,
   computeDeductedIdleSeconds,
   computeGrossSessionSeconds,
   formatShortDuration,
+  getAutoLogoutCutoff,
   getIstDateKey,
   getIstTimeString,
+  isPastAutoLogoutCutoff,
   recalculateAttendanceTotals,
 } = await import("@/lib/attendance-activity");
 
 describe("attendance-activity helpers", () => {
   it("exposes expected default monitoring constants", () => {
-    assert.equal(DEFAULT_IDLE_THRESHOLD_MINUTES, 120);
+    assert.equal(DEFAULT_IDLE_THRESHOLD_MINUTES, 60);
     assert.equal(DEFAULT_HEARTBEAT_INTERVAL_SECONDS, 30);
+    assert.equal(AUTO_LOGOUT_TIME_IST, "18:30");
   });
 
   it("formats durations cleanly and clamps negative values to 0m", () => {
@@ -135,5 +140,41 @@ describe("attendance-activity helpers", () => {
     assert.equal(result.grossSeconds, 0);
     assert.equal(result.netWorkingSeconds, 0);
     assert.equal(result.productivity, 100);
+  });
+
+  it("auto-closes pre-6:30 PM open sessions at 6:30 PM IST and leaves post-6:30 PM logins open", () => {
+    const dateKey = "2026-12-16";
+    const cutoff = getAutoLogoutCutoff(dateKey); // 18:30 IST = 13:00 UTC
+    assert.equal(cutoff.toISOString(), "2026-12-16T13:00:00.000Z");
+
+    const beforeCutoff = new Date("2026-12-16T12:59:00.000Z"); // 18:29 IST
+    const afterCutoff = new Date("2026-12-16T13:05:00.000Z"); // 18:35 IST
+    assert.equal(isPastAutoLogoutCutoff(dateKey, beforeCutoff), false);
+    assert.equal(isPastAutoLogoutCutoff(dateKey, afterCutoff), true);
+
+    const morningRecord: any = {
+      date: dateKey,
+      status: "Present",
+      sessions: [{ loginAt: new Date("2026-12-16T04:00:00.000Z"), logoutAt: null }], // 09:30 IST
+      idleLogs: [],
+    };
+    assert.equal(applyAutoLogoutAtCutoff(morningRecord, dateKey, beforeCutoff), false);
+    assert.equal(applyAutoLogoutAtCutoff(morningRecord, dateKey, afterCutoff), true);
+    assert.equal(new Date(morningRecord.lastLogoutAt).toISOString(), "2026-12-16T13:00:00.000Z");
+    assert.equal(morningRecord.sessions[0].autoClosed, true);
+    assert.equal(morningRecord.sessions[0].forgotLogout, true);
+    assert.equal(morningRecord.totalWorkingHours, 9); // 09:30 -> 18:30 IST = 9h
+    assert.equal(morningRecord.status, "Forgot Logout");
+    assert.equal(morningRecord.currentActivityStatus, "offline");
+
+    // A user who intentionally logs in AFTER 6:30 PM today should NOT be immediately auto-closed
+    const eveningRecord: any = {
+      date: dateKey,
+      status: "Present",
+      sessions: [{ loginAt: new Date("2026-12-16T13:15:00.000Z"), logoutAt: null }], // 18:45 IST
+      idleLogs: [],
+    };
+    assert.equal(applyAutoLogoutAtCutoff(eveningRecord, dateKey, new Date("2026-12-16T13:30:00.000Z")), false);
+    assert.equal(eveningRecord.sessions[0].logoutAt, null);
   });
 });

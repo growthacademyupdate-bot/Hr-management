@@ -50,6 +50,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     const totals = recalculateAttendanceTotals(rec, now);
+    if (typeof rec.markModified === "function") rec.markModified("idleLogs");
     await rec.save();
 
     const durationLabel = formatShortDuration(log.durationSeconds);

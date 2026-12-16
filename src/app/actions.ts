@@ -29,6 +29,11 @@ import { Quotation } from "@/models/Quotation";
 import { Grooming } from "@/models/Grooming";
 import { DailyTraining } from "@/models/DailyTraining";
 import { RcsMarketingReport } from "@/models/RcsMarketingReport";
+import {
+  applyAutoLogoutAtCutoff,
+  getIstDateKey,
+  isPastAutoLogoutCutoff,
+} from "@/lib/attendance-activity";
 
 // Helper to serialize Mongoose documents
 function serialize(doc: any) {
@@ -227,7 +232,7 @@ export async function loginAction(usernameOrId: string, password: string) {
         const loginDate = new Date().toISOString().slice(0, 10);
         return {
           success: true,
-          user: { id: `u_${emp.id}`, username: emp.email, password: emp.password, role: "employee", jobRole: emp.jobRole, employeeId: emp.id, name: emp.name, email: emp.email, avatar: emp.avatar || "", loginDate }
+          user: { id: `u_${emp.id}`, username: emp.email, password: emp.password, role: "employee", jobRole: emp.jobRole, employeeId: emp.id, name: emp.name, email: emp.email, avatar: emp.avatar || "", loginDate, loginAtMs: Date.now() }
         };
       }
     }
@@ -808,12 +813,11 @@ export async function autoCloseOrphanSessions(targetEmployeeId?: string) {
   try {
     await connectDB();
     const now = new Date();
-    const dateStr = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", year: 'numeric', month: '2-digit', day: '2-digit' });
-    const [day, month, year] = dateStr.split('/');
-    const today = `${year}-${month}-${day}`;
+    const today = getIstDateKey(now);
+    const pastCutoffToday = isPastAutoLogoutCutoff(today, now);
 
     const query: any = {
-      date: { $lt: today },
+      date: pastCutoffToday ? { $lte: today } : { $lt: today },
       $or: [
         { "sessions.logoutAt": null },
         { sessions: { $elemMatch: { logoutAt: null } } }
@@ -825,72 +829,10 @@ export async function autoCloseOrphanSessions(targetEmployeeId?: string) {
 
     const unclosedRecords = await Attendance.find(query);
     for (const rec of unclosedRecords) {
-      let modified = false;
-      // Default shift end time is 18:00 (6 PM) IST on that record's date
-      const shiftEndIso = `${rec.date}T18:00:00+05:30`;
-      const shiftEndDate = new Date(shiftEndIso);
-
-      if (rec.sessions && rec.sessions.length > 0) {
-        for (const session of rec.sessions) {
-          if (!session.logoutAt) {
-            const loginDate = new Date(session.loginAt);
-            let autoLogout = shiftEndDate;
-            if (loginDate.getTime() >= shiftEndDate.getTime()) {
-              autoLogout = new Date(loginDate.getTime() + 4 * 3600 * 1000);
-            }
-            session.logoutAt = autoLogout;
-            session.durationSeconds = Math.max(0, Math.floor((autoLogout.getTime() - loginDate.getTime()) / 1000));
-            session.forgotLogout = true;
-            session.autoClosed = true;
-            modified = true;
-          }
-        }
-      }
-
-      if (rec.idleLogs && rec.idleLogs.length > 0) {
-        for (const idle of rec.idleLogs) {
-          if (idle.isActiveIdle && !idle.endedAt) {
-            const idleEnd = rec.lastHeartbeatAt ? new Date(rec.lastHeartbeatAt) : shiftEndDate;
-            const startMs = new Date(idle.startedAt).getTime();
-            const safeEnd = idleEnd.getTime() > startMs ? idleEnd : shiftEndDate;
-            const dur = Math.max(0, Math.floor((safeEnd.getTime() - startMs) / 1000));
-            idle.endedAt = safeEnd;
-            idle.durationSeconds = dur;
-            idle.deductedSeconds = idle.reviewStatus === "approved_as_work" ? 0 : dur;
-            idle.isActiveIdle = false;
-            modified = true;
-          }
-        }
-      }
-
-      if (modified || rec.status === "Present" || rec.status === "Late" || !rec.lastLogoutAt) {
-        const grossSecs = (rec.sessions || []).reduce((acc: number, s: any) => acc + (s.durationSeconds || 0), 0);
-        const deductedIdleSecs = (rec.idleLogs || []).reduce(
-          (acc: number, l: any) => acc + (l.reviewStatus === "approved_as_work" ? 0 : (l.deductedSeconds ?? l.durationSeconds ?? 0)),
-          0
-        );
-        const netSecs = Math.max(0, grossSecs - deductedIdleSecs);
-        rec.grossWorkingSeconds = grossSecs;
-        rec.idleSeconds = deductedIdleSecs;
-        rec.activeSeconds = netSecs;
-        rec.totalWorkingSeconds = netSecs;
-        rec.totalWorkingHours = Number((netSecs / 3600).toFixed(2));
-        rec.workingHours = rec.totalWorkingHours;
-        rec.currentActivityStatus = "offline";
-        rec.productivity = grossSecs > 0 ? Math.min(100, Math.round((netSecs / grossSecs) * 100)) : 100;
-        const lastSession = rec.sessions?.[rec.sessions.length - 1];
-        if (lastSession) {
-          rec.lastLogoutAt = lastSession.logoutAt;
-        }
-        rec.logoutTime = "Forgot Logout";
-        rec.isForgotLogout = true;
-        
-        if (rec.status === "Late" || rec.status === "Late (Forgot Logout)") {
-          rec.status = "Late (Forgot Logout)";
-        } else {
-          rec.status = "Forgot Logout";
-        }
-
+      const isPastDay = rec.date < today;
+      const modified = applyAutoLogoutAtCutoff(rec, rec.date, now, { forcePastDate: isPastDay });
+      if (modified) {
+        if (typeof rec.markModified === "function") rec.markModified("idleLogs");
         await rec.save();
       }
     }
@@ -944,7 +886,10 @@ async function logLoginActivity(employeeId: string) {
   
   const activeSession = existing.sessions?.find((s: any) => !s.logoutAt);
   if (!activeSession) {
-    if (existing.sessions && existing.sessions.length > 0) {
+    const past7Pm = isPastAutoLogoutCutoff(date, now);
+    const hasAutoClosedToday = (existing.sessions || []).some((s: any) => s.autoClosed);
+
+    if (existing.sessions && existing.sessions.length > 0 && !(past7Pm && hasAutoClosedToday)) {
       // Reopen the first session to make it a single continuous session
       const firstSession = existing.sessions[0];
       const oldDuration = firstSession.durationSeconds || 0;
@@ -966,13 +911,18 @@ async function logLoginActivity(employeeId: string) {
     } else {
       existing.sessions.push({ loginAt: now });
       if (!existing.firstLoginAt) existing.firstLoginAt = now;
-      existing.loginTime = time; 
+      if (!existing.loginTime) existing.loginTime = time;
+      existing.isForgotLogout = false;
+      existing.logoutTime = undefined;
+      existing.lastLogoutAt = undefined;
       await existing.save();
       
       await createActivity({
         employeeId, actorId: employeeId, actorRole: "employee",
         activityType: "ATTENDANCE_LOGIN", module: "ATTENDANCE", referenceId: existing.id,
-        message: time > "09:45" ? "You logged in Late." : "You logged in successfully."
+        message: past7Pm && hasAutoClosedToday
+          ? "You started a post-6:30 PM session."
+          : time > "09:45" ? "You logged in Late." : "You logged in successfully."
       });
     }
   }

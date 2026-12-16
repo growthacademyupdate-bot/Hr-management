@@ -5,8 +5,10 @@ import { Attendance } from "@/models/Attendance";
 import { Setting } from "@/models/Setting";
 import { Notification } from "@/models/Notification";
 import { Employee } from "@/models/Employee";
+import { Activity } from "@/models/Activity";
 import {
   DEFAULT_IDLE_THRESHOLD_MINUTES,
+  applyAutoLogoutAtCutoff,
   getIstDateKey,
   getIstTimeString,
   recalculateAttendanceTotals,
@@ -88,6 +90,35 @@ export async function POST(req: NextRequest) {
         thresholdMinutes,
         currentActivityStatus: "offline",
         idleSecondsCurrent: 0,
+        autoLoggedOut: Boolean(rec.isForgotLogout),
+        ...totals,
+        pendingReasonLog: null,
+      });
+    }
+
+    // Automatically log out at 6:30 PM (18:30 IST) if user forgot to log out
+    if (applyAutoLogoutAtCutoff(rec, today, now)) {
+      if (typeof rec.markModified === "function") rec.markModified("idleLogs");
+      await rec.save();
+      await Activity.create({
+        id: `ACT${Date.now()}${Math.floor(Math.random() * 1000)}`,
+        employeeId,
+        actorId: employeeId,
+        actorRole: "employee",
+        type: "ATTENDANCE_LOGOUT",
+        module: "ATTENDANCE",
+        referenceId: rec.id,
+        label: "Automatically logged out at 6:30 PM (Forgot Logout).",
+        time: now.toISOString(),
+      });
+      const totals = recalculateAttendanceTotals(rec, rec.lastLogoutAt ? new Date(rec.lastLogoutAt) : now);
+      return apiSuccess({
+        attendanceId: rec.id,
+        monitoringEnabled,
+        thresholdMinutes,
+        currentActivityStatus: "offline",
+        idleSecondsCurrent: 0,
+        autoLoggedOut: true,
         ...totals,
         pendingReasonLog: null,
       });
@@ -206,7 +237,7 @@ export async function POST(req: NextRequest) {
         rec.currentActivityStatus = "active";
       } else {
         rec.isTabHidden = false;
-        // Count ONLY if mouse hasn't moved on the active tab for thresholdMinutes (default 120 min)
+        // Count ONLY if mouse hasn't moved on the active tab for thresholdMinutes (default 60 min)
         if (gapSeconds >= thresholdSeconds) {
           rec.currentActivityStatus = "stopped";
           if (!openIdleLog) {
@@ -258,7 +289,7 @@ export async function POST(req: NextRequest) {
             openIdleLog.deductedSeconds = openIdleLog.reviewStatus === "approved_as_work" ? 0 : dur;
           }
         } else {
-          // Never show "idle" before 120 min threshold is exceeded
+          // Never show "idle" before 60 min threshold is exceeded
           rec.currentActivityStatus = "active";
         }
       }
@@ -269,6 +300,7 @@ export async function POST(req: NextRequest) {
 
     rec.lastHeartbeatAt = now;
     const totals = recalculateAttendanceTotals(rec, now);
+    if (typeof rec.markModified === "function") rec.markModified("idleLogs");
     await rec.save();
 
     const pendingReasonLog =
