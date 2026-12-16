@@ -231,7 +231,7 @@ export function ActivityStatusPill() {
         // Ignore storage errors
       }
 
-      // Immediately notify server when mouse moves after >= 120 min stopped so Reason Modal opens
+      // Immediately notify server when mouse moves after >= 60 min stopped so Reason Modal opens
       if (wasStopped) {
         lastStatusRef.current = "active";
         sendHeartbeat(true);
@@ -456,7 +456,7 @@ export function ActivityStatusPill() {
 
   if (!isEmployee) return null;
 
-  // Never show an "idle" status until >= 120 min threshold is exceeded
+  // Never show an "idle" status until >= 60 min threshold is exceeded
   const statusConfig: Record<
     ActivityStatus,
     { label: string; dotClass: string; badgeClass: string }
@@ -571,7 +571,7 @@ export function ActivityStatusPill() {
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* Optional 120-Min Reason Window when employee returns after >= threshold mouse inactivity */}
+      {/* Optional 60-Min Reason Window when employee returns after >= threshold mouse inactivity */}
       <Dialog
         open={Boolean(state.pendingReasonLog)}
         onOpenChange={(open) => {

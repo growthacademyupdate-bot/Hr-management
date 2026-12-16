@@ -237,7 +237,7 @@ export async function POST(req: NextRequest) {
         rec.currentActivityStatus = "active";
       } else {
         rec.isTabHidden = false;
-        // Count ONLY if mouse hasn't moved on the active tab for thresholdMinutes (default 120 min)
+        // Count ONLY if mouse hasn't moved on the active tab for thresholdMinutes (default 60 min)
         if (gapSeconds >= thresholdSeconds) {
           rec.currentActivityStatus = "stopped";
           if (!openIdleLog) {
@@ -289,7 +289,7 @@ export async function POST(req: NextRequest) {
             openIdleLog.deductedSeconds = openIdleLog.reviewStatus === "approved_as_work" ? 0 : dur;
           }
         } else {
-          // Never show "idle" before 120 min threshold is exceeded
+          // Never show "idle" before 60 min threshold is exceeded
           rec.currentActivityStatus = "active";
         }
       }

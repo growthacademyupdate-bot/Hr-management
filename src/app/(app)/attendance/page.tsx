@@ -143,7 +143,7 @@ export default function AttendancePage() {
     idleReviewItems: any[];
   }>({
     monitoringEnabled: true,
-    thresholdMinutes: 120,
+    thresholdMinutes: 60,
     liveRows: [],
     idleReviewItems: [],
   });
